@@ -1,0 +1,84 @@
+services:
+  waha:
+    image: ${WAHA_IMAGE:-devlikeapro/waha:latest}
+    container_name: waha-bot-waha
+    restart: unless-stopped
+    environment:
+      # Engine & session persistence
+      WHATSAPP_DEFAULT_ENGINE: ${WAHA_ENGINE:-GOWS}
+      WAHA_RESTART_ALL_SESSIONS: "true"
+      WHATSAPP_RESTART_ALL_SESSIONS: "true"
+      # API security — backend sends this as X-Api-Key
+      WAHA_API_KEY: ${WAHA_API_KEY:?Set WAHA_API_KEY in .env}
+      WAHA_DASHBOARD_ENABLED: "false"
+      WHATSAPP_SWAGGER_ENABLED: "false"
+      # Global webhook -> backend API on the internal Docker network
+      WHATSAPP_HOOK_URL: http://api:3000/api/webhooks/waha
+      WHATSAPP_HOOK_EVENTS: message,session.status,poll.vote
+      WHATSAPP_HOOK_CUSTOM_HEADERS: X-Webhook-Secret:${WAHA_WEBHOOK_SECRET:-}
+      WHATSAPP_HOOK_RETRIES_POLICY: linear
+      WHATSAPP_HOOK_RETRIES_DELAY_SECONDS: "2"
+      WHATSAPP_HOOK_RETRIES_ATTEMPTS: "4"
+    volumes:
+      - ./.sessions:/app/.sessions
+    ports:
+      - "${WAHA_PORT:-3001}:3000"
+    networks:
+      - waha-net
+    mem_limit: ${WAHA_MEM_LIMIT:-1200m}
+
+  api:
+    build:
+      context: ./api
+    image: whatsapp-api:latest
+    container_name: waha-bot-api
+    restart: unless-stopped
+    depends_on:
+      - waha
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: ${DATABASE_URL:-file:/app/data/waha-saas.db}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
+      WAHA_BASE_URL: ${WAHA_BASE_URL:-http://waha:3000}
+      WAHA_API_KEY: ${WAHA_API_KEY:?Set WAHA_API_KEY in .env}
+      WAHA_ENGINE: ${WAHA_ENGINE:-GOWS}
+      WAHA_MEDIA_BASE_URL: ${WAHA_MEDIA_BASE_URL:-http://api:3000}
+      WAHA_WEBHOOK_SECRET: ${WAHA_WEBHOOK_SECRET:-}
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      NVIDIA_BASE_URL: ${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1}
+      NVIDIA_MODEL: ${NVIDIA_MODEL:-nvidia/nemotron-3.5-lightning-30b-a3b}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+      UPLOAD_DIR: /app/uploads
+    volumes:
+      - ./data:/app/data
+      - ./uploads:/app/uploads
+    ports:
+      - "${API_PORT:-3000}:3000"
+    networks:
+      - waha-net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  web:
+    build:
+      context: ./web
+    image: whatsapp-web:latest
+    container_name: waha-bot-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    networks:
+      - waha-net
+
+networks:
+  waha-net:
+    driver: bridge

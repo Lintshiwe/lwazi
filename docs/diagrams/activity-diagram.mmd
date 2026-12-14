@@ -1,0 +1,53 @@
+flowchart TD
+  subgraph Customer["CUSTOMER (WhatsApp)"]
+    Start((Start))
+    C1[Send WhatsApp message]
+    C2[Receive reply on WhatsApp]
+    EndNode(((End)))
+  end
+
+  subgraph WAHA["WAHA GATEWAY"]
+    W1[Receive message + fire webhook]
+    W2["Humanized send API<br/>(text / image / video / buttons)"]
+  end
+
+  subgraph Bot["LWAZI BOT ENGINE (API + NVIDIA NIM)"]
+    B1["Verify webhook secret &amp;<br/>map session → tenant"]
+    D1{Valid tenant &amp; chat?}
+    X1[Ignore / return 401]
+    B2["Deduplicate message ID &amp;<br/>store inbound message"]
+    D2{AI active, not<br/>paused or handoff?}
+    B3["Load tenant KB + recent<br/>history + media catalog"]
+    B4["NVIDIA NIM LLM call<br/>RAG → structured JSON reply"]
+    D3{AI call succeeded?}
+    F1["Fallback reply +<br/>handoff button"]
+    D4["Handoff needed?<br/>(frustration / out of KB)"]
+    H1["Send 'Talk to a Human' button"]
+    B5["Humanized delivery via WAHA<br/>sendSeen → startTyping → 1.2–2.5s wait<br/>→ send → stopTyping"]
+    D5{Delivered?}
+    E1["Log delivery error<br/>(system message)"]
+    D6{Lead intent detected?}
+    L1["Save / update Lead<br/>(name, phone, interest)"]
+    EndBot(((End)))
+  end
+
+  subgraph Agent["HUMAN AGENT (INBOX)"]
+    A1["Human agent replies<br/>in Inbox (AI paused)"]
+    A2["Human agent takes over<br/>in Inbox (AI paused)"]
+  end
+
+  Start --> C1 --> W1 --> B1 --> D1
+  D1 -- No --> X1
+  D1 -- Yes --> B2 --> D2
+  D2 -- "No — waiting for human" --> A1
+  D2 -- Yes --> B3 --> B4 --> D3
+  D3 -- No --> F1 --> H1
+  D3 -- Yes --> D4
+  D4 -- Yes --> H1 --> A2
+  D4 -- No --> B5
+  B5 --> W2 --> C2 --> EndNode
+  B5 --> D5
+  D5 -- No --> E1
+  D5 -- Yes --> D6
+  D6 -- Yes --> L1 --> EndBot
+  D6 -- No --> EndBot

@@ -1,0 +1,154 @@
+// Prisma schema. The database provider is switched automatically at container
+// startup by scripts/prepare-db.mjs based on the DATABASE_URL scheme:
+//   file:...         -> sqlite
+//   postgresql:...   -> postgresql
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Tenant {
+  id                 String   @id @default(cuid())
+  email              String   @unique
+  passwordHash       String
+  businessName       String
+  ownerName          String?
+  phone              String?
+  timezone           String   @default("Africa/Johannesburg")
+  industry           String?
+  operatingHours     String? // JSON: { mon: { open, close, closed } ... }
+  onboardingStep     Int      @default(1)
+  onboardingComplete Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  settings      TenantSettings?
+  knowledge     KnowledgeEntry[]
+  media         MediaAsset[]
+  conversations Conversation[]
+  messages      Message[]
+  leads         Lead[]
+
+  @@index([createdAt])
+}
+
+model TenantSettings {
+  id              String   @id @default(cuid())
+  tenantId        String   @unique
+  wahaSession     String   @unique
+  wahaStatus      String   @default("STOPPED")
+  wahaPhone       String?
+  wahaPushName    String?
+  aiEnabled       Boolean  @default(true)
+  nvidiaApiKey    String? // AES-256-GCM encrypted
+  nvidiaModel     String   @default("nvidia/nemotron-3.5-lightning-30b-a3b")
+  welcomeMessage  String?
+  welcomeButtons  String? // JSON array [{ id, text }]
+  handoffEnabled  Boolean  @default(true)
+  updatedAt       DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([wahaSession])
+}
+
+model KnowledgeEntry {
+  id        String   @id @default(cuid())
+  tenantId  String
+  type      String   @default("faq") // faq | pricing | service | hours | policy
+  title     String
+  content   String
+  tags      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, type])
+}
+
+model MediaAsset {
+  id           String   @id @default(cuid())
+  tenantId     String
+  url          String // /uploads/<tenant>/<file>
+  filename     String
+  originalName String
+  mimetype     String
+  kind         String // image | video
+  size         Int
+  caption      String?
+  tags         String?
+  createdAt    DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, kind])
+}
+
+model Conversation {
+  id                 String   @id @default(cuid())
+  tenantId           String
+  chatId             String // e.g. 27123456789@c.us or 123456789@lid
+  contactName        String?
+  contactNumber      String?
+  lastMessageAt      DateTime @default(now())
+  lastMessagePreview String?
+  aiPaused           Boolean  @default(false)
+  handoff            Boolean  @default(false)
+  handoffReason      String?
+  unread             Int      @default(0)
+  pendingMenu        String? // JSON [{ id, text }] for numbered/poll fallback
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  messages Message[]
+  leads    Lead[]
+
+  @@unique([tenantId, chatId])
+  @@index([tenantId, lastMessageAt])
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  tenantId       String
+  conversationId String
+  direction      String // in | out
+  type           String   // text | image | video | buttons | poll | menu | system | interactive
+  body           String?
+  mediaUrl       String?
+  mediaId        String?
+  wahaMessageId  String?
+  meta           String? // JSON: button labels, poll options, menu map, raw error
+  createdAt      DateTime @default(now())
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, wahaMessageId])
+  @@index([conversationId, createdAt])
+}
+
+model Lead {
+  id             String   @id @default(cuid())
+  tenantId       String
+  conversationId String?
+  name           String?
+  phone          String?
+  email          String?
+  interest       String?
+  notes          String?
+  source         String   @default("whatsapp") // whatsapp | ai | manual
+  status         String   @default("new") // new | contacted | won | lost
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+}

@@ -1,0 +1,511 @@
+import type { Conversation, MediaAsset, Tenant, TenantSettings } from '@prisma/client';
+import { db } from '../db';
+import { chatIsSupported, phoneFromChatId } from '../types';
+import { generateAiReply, resolveTenantNvidiaKey, type AiHistoryMessage, type AiReply, type CapturedLead } from './ai';
+import { extractWahaMessageId, sendOutbound, type OutboundContent } from './delivery';
+import { resolveMenuSelection, type MenuButton } from './menu';
+import { waha, type WahaSession } from './waha';
+
+interface TenantContext {
+  tenant: Tenant;
+  settings: TenantSettings;
+}
+
+export async function findTenantBySession(sessionName: string): Promise<TenantContext | null> {
+  if (!sessionName) return null;
+  const settings = await db.tenantSettings.findUnique({
+    where: { wahaSession: sessionName },
+    include: { tenant: true },
+  });
+  if (!settings?.tenant) return null;
+  const { tenant, ...rest } = settings;
+  return { tenant, settings: rest };
+}
+
+function extractChatId(payload: any): string | null {
+  const candidates = [
+    payload?.from,
+    payload?.chatId,
+    payload?.key?.remoteJid,
+    payload?._data?.key?.remoteJid,
+    payload?._data?.from,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.length > 0) return c;
+  }
+  return null;
+}
+
+function extractContactName(payload: any): string | null {
+  const candidates = [
+    payload?._data?.pushName,
+    payload?.pushName,
+    payload?.notifyName,
+    payload?._data?.notifyName,
+    payload?._data?.sender?.pushName,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim().slice(0, 80);
+  }
+  return null;
+}
+
+/** Pull readable text out of text messages, captions, button replies and list replies. */
+export function extractInboundBody(payload: any): string {
+  const d = payload?._data || {};
+  const msg = d.message || payload?.message || {};
+  const candidates = [
+    payload?.body,
+    payload?.text,
+    payload?.caption,
+    msg.buttonsResponseMessage?.selectedDisplayText,
+    msg.buttonsResponseMessage?.selectedButtonId,
+    msg.listResponseMessage?.title,
+    msg.listResponseMessage?.singleSelectReply?.selectedRowId,
+    msg.templateButtonReplyMessage?.selectedDisplayText,
+    d.buttonsResponseMessage?.selectedDisplayText,
+    d.listResponseMessage?.title,
+    d.message?.conversation,
+    d.message?.extendedTextMessage?.text,
+    d.message?.imageMessage?.caption,
+    d.message?.videoMessage?.caption,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim().length > 0) return c.trim();
+  }
+  return '';
+}
+
+async function upsertConversation(
+  tenantId: string,
+  chatId: string,
+  contactName: string | null
+): Promise<Conversation> {
+  const contactNumber = chatId.endsWith('@lid') ? null : phoneFromChatId(chatId);
+  return db.conversation.upsert({
+    where: { tenantId_chatId: { tenantId, chatId } },
+    create: {
+      tenantId,
+      chatId,
+      contactName,
+      contactNumber,
+      lastMessageAt: new Date(),
+    },
+    update: {
+      ...(contactName ? { contactName } : {}),
+      ...(contactNumber ? { contactNumber } : {}),
+    },
+  });
+}
+
+async function loadHistory(conversationId: string): Promise<AiHistoryMessage[]> {
+  const rows = await db.message.findMany({
+    where: { conversationId, type: { not: 'system' } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 16,
+    select: { direction: true, type: true, body: true },
+  });
+  return rows.reverse();
+}
+
+async function saveCapturedLead(
+  tenantId: string,
+  conversationId: string,
+  lead: CapturedLead,
+  fallbackPhone: string | null
+): Promise<void> {
+  try {
+    const existing = await db.lead.findFirst({
+      where: { tenantId, conversationId, status: { notIn: ['won', 'lost'] } },
+      orderBy: { createdAt: 'desc' },
+    });
+    const data = {
+      name: lead.name?.slice(0, 160) || undefined,
+      phone: lead.phone?.slice(0, 60) || fallbackPhone || undefined,
+      email: lead.email?.slice(0, 200) || undefined,
+      interest: lead.interest?.slice(0, 400) || undefined,
+    };
+    if (existing) {
+      await db.lead.update({
+        where: { id: existing.id },
+        data: {
+          ...(data.name ? { name: data.name } : {}),
+          ...(data.phone ? { phone: data.phone } : {}),
+          ...(data.email ? { email: data.email } : {}),
+          ...(data.interest ? { interest: data.interest, notes: data.interest } : {}),
+        },
+      });
+    } else {
+      await db.lead.create({
+        data: {
+          tenantId,
+          conversationId,
+          name: data.name || null,
+          phone: data.phone || null,
+          email: data.email || null,
+          interest: data.interest || null,
+          notes: data.interest || null,
+          source: 'ai',
+          status: 'new',
+        },
+      });
+    }
+  } catch (err) {
+    console.warn(`[bot] Could not save captured lead: ${(err as Error).message}`);
+  }
+}
+
+function mediaFromAsset(asset: MediaAsset): NonNullable<OutboundContent['media']> {
+  return {
+    mediaId: asset.id,
+    url: asset.url,
+    mimetype: asset.mimetype,
+    filename: asset.filename,
+    kind: asset.kind === 'video' ? 'video' : 'image',
+    caption: asset.caption || undefined,
+  };
+}
+
+function chooseMedia(aiMediaId: string | null, userText: string, media: MediaAsset[]): MediaAsset | null {
+  if (aiMediaId) {
+    const explicit = media.find((m) => m.id === aiMediaId);
+    if (explicit) return explicit;
+  }
+  const lower = userText.toLowerCase();
+  if (!/(photo|picture|pic|image|video|clip|show me|view|see the|menu|catalog|catalogue|price list)/i.test(lower)) {
+    return null;
+  }
+  return (
+    media.find((m) => {
+      if (!m.tags) return false;
+      return m.tags
+        .split(',')
+        .map((t) => t.trim().toLowerCase())
+        .some((t) => t.length > 2 && lower.includes(t));
+    }) || null
+  );
+}
+
+async function runAiTurn(params: {
+  tenant: Tenant;
+  settings: TenantSettings;
+  conversation: Conversation;
+  chatId: string;
+  userText: string;
+  history: AiHistoryMessage[];
+}): Promise<void> {
+  const { tenant, settings, conversation, chatId, userText, history } = params;
+  const sessionName = settings.wahaSession;
+
+  const [knowledge, media] = await Promise.all([
+    db.knowledgeEntry.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: 'asc' } }),
+    db.mediaAsset.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: 'desc' } }),
+  ]);
+
+  let ai: AiReply;
+  try {
+    ai = await generateAiReply({ tenant, settings, knowledge, media, history, incomingText: userText });
+  } catch (err) {
+    console.error(`[bot] AI failure for tenant ${tenant.id}: ${(err as Error).message}`);
+    const canHandoff = settings.handoffEnabled;
+    ai = {
+      reply: canHandoff
+        ? "Sorry, I couldn't answer that automatically. Let me connect you with a team member who can help."
+        : "Sorry, I couldn't answer that right now. Please try again in a moment.",
+      buttons: canHandoff ? [{ id: 'talk_to_human', text: 'Talk to a Human' }] : [],
+      mediaId: null,
+      handoff: canHandoff,
+      handoffReason: `AI error: ${(err as Error).message}`.slice(0, 280),
+    };
+  }
+
+  let buttons: MenuButton[] = ai.buttons;
+  if (ai.handoff && settings.handoffEnabled) {
+    const withoutHuman = buttons.filter((b) => !/human|agent|person/i.test(b.text)).slice(0, 2);
+    buttons = [...withoutHuman, { id: 'talk_to_human', text: 'Talk to a Human' }];
+  } else if (ai.handoff && !settings.handoffEnabled) {
+    buttons = buttons.slice(0, 3);
+  }
+
+  const selectedMedia = chooseMedia(ai.mediaId, userText, media);
+  const content: OutboundContent = {
+    text: ai.reply.trim(),
+    media: selectedMedia ? mediaFromAsset(selectedMedia) : null,
+    buttons,
+  };
+
+  let deliveryFailed = false;
+  try {
+    await sendOutbound({
+      tenantId: tenant.id,
+      conversationId: conversation.id,
+      chatId,
+      session: sessionName,
+      content,
+      humanize: true,
+    });
+  } catch (err) {
+    deliveryFailed = true;
+    console.error(`[bot] Delivery failed for conversation ${conversation.id}: ${(err as Error).message}`);
+    await db.message
+      .create({
+        data: {
+          tenantId: tenant.id,
+          conversationId: conversation.id,
+          direction: 'out',
+          type: 'system',
+          body: `Reply could not be delivered: ${(err as Error).message}`.slice(0, 240),
+          meta: JSON.stringify({ error: true }),
+        },
+      })
+      .catch(() => undefined);
+  }
+
+  if (!deliveryFailed && ai.handoff && settings.handoffEnabled) {
+    await db.conversation
+      .update({
+        where: { id: conversation.id },
+        data: {
+          handoff: true,
+          handoffReason: ai.handoffReason || 'Customer needs human assistance',
+          aiPaused: true,
+        },
+      })
+      .catch(() => undefined);
+  }
+
+  if (ai.captureLead) {
+    const fallbackPhone = conversation.contactNumber || (chatId.endsWith('@lid') ? null : phoneFromChatId(chatId));
+    await saveCapturedLead(tenant.id, conversation.id, ai.captureLead, fallbackPhone);
+  }
+}
+
+/** Handle a WAHA `message` webhook (inbound customer message). */
+export async function handleInboundMessage(sessionName: string, payload: any): Promise<void> {
+  if (!payload) return;
+  if (payload.fromMe === true || payload._data?.key?.fromMe === true) return;
+
+  const ctx = await findTenantBySession(sessionName);
+  if (!ctx) return;
+  const { tenant, settings } = ctx;
+
+  const chatId = extractChatId(payload);
+  if (!chatId || !chatIsSupported(chatId)) return;
+
+  const wahaMessageId = extractWahaMessageId(payload);
+  if (wahaMessageId) {
+    const duplicate = await db.message
+      .findUnique({ where: { tenantId_wahaMessageId: { tenantId: tenant.id, wahaMessageId } } })
+      .catch(() => null);
+    if (duplicate) return;
+  }
+
+  const body = extractInboundBody(payload);
+  const rawType = String(payload.type || payload._data?.type || 'text').toLowerCase();
+  const mediaKind = rawType.includes('image') ? 'image' : rawType.includes('video') ? 'video' : null;
+  const inboundType = mediaKind || 'text';
+  const contactName = extractContactName(payload);
+  const conversation = await upsertConversation(tenant.id, chatId, contactName);
+  const history = conversation.aiPaused || conversation.handoff ? [] : await loadHistory(conversation.id);
+
+  try {
+    await db.message.create({
+      data: {
+        tenantId: tenant.id,
+        conversationId: conversation.id,
+        direction: 'in',
+        type: inboundType,
+        body: body || (mediaKind ? `[${mediaKind}]` : null),
+        wahaMessageId,
+        meta: JSON.stringify({ rawType: rawType.slice(0, 40) }),
+      },
+    });
+  } catch (err) {
+    // Unique constraint race (duplicate webhook delivery) — stop silently.
+    if ((err as { code?: string }).code === 'P2002') return;
+    throw err;
+  }
+
+  const preview = body.slice(0, 160) || (mediaKind ? `[${mediaKind}]` : 'Message');
+  const updated = await db.conversation.update({
+    where: { id: conversation.id },
+    data: {
+      lastMessageAt: new Date(),
+      lastMessagePreview: preview,
+      unread: { increment: 1 },
+    },
+  });
+
+  if (!settings.aiEnabled || updated.aiPaused || updated.handoff) return;
+
+  const selected = resolveMenuSelection(body, updated.pendingMenu);
+  const userText =
+    selected ||
+    body ||
+    (mediaKind
+      ? `The customer sent a ${mediaKind} with no text. Confirm you received it and ask how you can help.`
+      : 'The customer sent a message with no readable text. Politely ask them to type their question.');
+
+  await runAiTurn({
+    tenant,
+    settings,
+    conversation: updated,
+    chatId,
+    userText,
+    history,
+  });
+}
+
+/** Handle a WAHA `poll.vote` webhook. */
+export async function handlePollVote(sessionName: string, body: any): Promise<void> {
+  const ctx = await findTenantBySession(sessionName);
+  if (!ctx) return;
+  const { tenant, settings } = ctx;
+
+  const data = body?.payload || body || {};
+  const vote = data.vote || body?.vote;
+  if (!vote || vote.fromMe === true) return;
+  const chatId: string | undefined = vote.from || data.from;
+  if (!chatId || !chatIsSupported(chatId)) return;
+  const selectedOptions: string[] = Array.isArray(vote.selectedOptions) ? vote.selectedOptions : [];
+  const option = (selectedOptions[0] || '').trim();
+  if (!option) return;
+
+  const conversation = await upsertConversation(tenant.id, chatId, null);
+
+  // A `message` webhook with the same vote text may arrive too — avoid double replies.
+  const recentDuplicate = await db.message.findFirst({
+    where: {
+      tenantId: tenant.id,
+      conversationId: conversation.id,
+      direction: 'in',
+      body: option,
+      createdAt: { gte: new Date(Date.now() - 15_000) },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+  if (recentDuplicate) return;
+
+  const history = conversation.aiPaused || conversation.handoff ? [] : await loadHistory(conversation.id);
+
+  await db.message
+    .create({
+      data: {
+        tenantId: tenant.id,
+        conversationId: conversation.id,
+        direction: 'in',
+        type: 'poll',
+        body: option,
+        meta: JSON.stringify({ pollId: data.poll?.id || body?.poll?.id || null }),
+      },
+    })
+    .catch(() => undefined);
+
+  const updated = await db.conversation.update({
+    where: { id: conversation.id },
+    data: {
+      lastMessageAt: new Date(),
+      lastMessagePreview: option.slice(0, 160),
+      unread: { increment: 1 },
+    },
+  });
+
+  if (!settings.aiEnabled || updated.aiPaused || updated.handoff) return;
+
+  const selected = resolveMenuSelection(option, updated.pendingMenu) || option;
+  await runAiTurn({
+    tenant,
+    settings,
+    conversation: updated,
+    chatId,
+    userText: selected,
+    history,
+  });
+}
+
+/** Handle WAHA `session.status` webhook — keeps the dashboard in sync. */
+export async function handleSessionStatus(sessionName: string, body: any): Promise<void> {
+  const ctx = await findTenantBySession(sessionName);
+  if (!ctx) return;
+
+  const status = body?.payload?.status || body?.status || body?.payload?.data?.status;
+  const me = body?.me || body?.payload?.me || body?.payload?.data?.me;
+  const update: Partial<TenantSettings> = {};
+
+  if (typeof status === 'string' && status.trim()) {
+    update.wahaStatus = status.trim().toUpperCase();
+  }
+  if (me && typeof me === 'object') {
+    if (typeof me.id === 'string' && me.id) {
+      update.wahaPhone = phoneFromChatId(me.id) || me.id.slice(0, 40);
+    }
+    if (typeof me.pushName === 'string' && me.pushName.trim()) {
+      update.wahaPushName = me.pushName.trim().slice(0, 80);
+    }
+  }
+  if (Object.keys(update).length === 0) return;
+
+  await db.tenantSettings.update({ where: { id: ctx.settings.id }, data: update });
+  console.log(`[webhook] session ${sessionName} -> ${update.wahaStatus || 'unchanged'}`);
+}
+
+export async function handleWahaWebhook(body: any): Promise<void> {
+  const event = body?.event;
+  const sessionName = body?.session;
+  if (!event || !sessionName) return;
+
+  if (event === 'message' || event === 'message.any') {
+    await handleInboundMessage(sessionName, body.payload || body);
+  } else if (event === 'session.status') {
+    await handleSessionStatus(sessionName, body);
+  } else if (event === 'poll.vote') {
+    await handlePollVote(sessionName, body);
+  }
+}
+
+export interface LiveSessionState {
+  status: string;
+  phone: string | null;
+  pushName: string | null;
+  engine?: string;
+}
+
+/** Query WAHA for the live session status and persist it. Returns STOPPED if unknown. */
+export async function refreshSessionState(
+  tenantId: string,
+  settings: TenantSettings
+): Promise<LiveSessionState> {
+  let session: WahaSession | null = null;
+  try {
+    session = await waha.getSession(settings.wahaSession);
+  } catch (err) {
+    const status = (err as { status?: number }).status;
+    if (status !== 404) {
+      console.warn(`[waha] status check failed for ${settings.wahaSession}: ${(err as Error).message}`);
+    }
+  }
+
+  const liveStatus = session?.status || 'STOPPED';
+  const me = session?.me;
+  let phone = settings.wahaPhone;
+  let pushName = settings.wahaPushName;
+  if (me && typeof me === 'object') {
+    if (typeof me.id === 'string' && me.id) phone = phoneFromChatId(me.id) || me.id.slice(0, 40);
+    if (typeof me.pushName === 'string' && me.pushName.trim()) pushName = me.pushName.trim().slice(0, 80);
+  }
+
+  if (liveStatus !== settings.wahaStatus || phone !== settings.wahaPhone || pushName !== settings.wahaPushName) {
+    await db.tenantSettings
+      .update({
+        where: { tenantId },
+        data: { wahaStatus: liveStatus, wahaPhone: phone || null, wahaPushName: pushName || null },
+      })
+      .catch(() => undefined);
+  }
+
+  return { status: liveStatus, phone, pushName, engine: session?.engine };
+}
+
+export function hasNvidiaAccess(settings: TenantSettings): boolean {
+  return Boolean(resolveTenantNvidiaKey(settings));
+}

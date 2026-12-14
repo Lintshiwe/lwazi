@@ -1,0 +1,52 @@
+flowchart LR
+  %% Actors
+  Owner(["Business Owner<br/>(Tenant Admin)"])
+  Agent(["Human Agent<br/>(Owner / Staff)"])
+  Customer(["Customer<br/>(WhatsApp User)"])
+  AI(["NVIDIA NIM AI<br/>(LLM Provider)"])
+  WAHA(["WAHA Gateway<br/>(WhatsApp Engine)"])
+
+  subgraph System["SYSTEM BOUNDARY — LWAZI WHATSAPP AI SAAS"]
+    direction TB
+
+    subgraph Setup["SETUP & CONFIGURATION"]
+      direction TB
+      S1(["Register / Log In"])
+      S2(["Complete 4-Step Onboarding"])
+      S3(["Configure Profile & Operating Hours"])
+      S4(["Connect WhatsApp via Live QR"])
+      S5(["Manage Knowledge Base (FAQ, Pricing)"])
+      S6(["Manage Media Library (Image, Video)"])
+      S7(["Configure AI & Welcome Menu"])
+      S8(["Apply Industry Template"])
+    end
+
+    subgraph Inbox["INBOX, LEADS & HANDOFF"]
+      direction TB
+      I1(["View Live Inbox"])
+      I2(["Reply Manually (Text, Media, Buttons)"])
+      I3(["Pause / Resume AI per Chat"])
+      I4(["Manage Leads & Export CSV"])
+      I5(["Hand Off to Human Agent"])
+      I6(["Save Lead Manually"])
+    end
+
+    subgraph Runtime["AI AUTOMATION (RUNTIME)"]
+      direction TB
+      R1(["Generate AI Reply (Tenant KB + History)"])
+      R2(["Search Tenant Knowledge Base"])
+      R3(["Capture Lead Automatically"])
+      R4(["Send Rich Media (Image / Video)"])
+      R5(["Send Buttons / Poll / Numbered Text Menu"])
+      R6(["Humanized Delivery (Typing + Delay)"])
+      R7(["Receive Inbound WhatsApp Webhook"])
+    end
+
+    R1 -. "<<include>>" .-> R2
+  end
+
+  Owner --> S1 & S2 & S3 & S4 & S5 & S6 & S7 & S8
+  Agent --> I1 & I2 & I3 & I4 & I5 & I6
+  Customer --> R7
+  AI --> R1 & R2
+  WAHA --> R4 & R5 & R6 & R7

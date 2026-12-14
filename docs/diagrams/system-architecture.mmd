@@ -1,0 +1,60 @@
+flowchart LR
+  Owner["Business Owner /<br/>Human Agent<br/>React dashboard"]
+  Customer["Customers<br/>on WhatsApp"]
+
+  subgraph Host["ORACLE CLOUD VM — Docker Compose host (project: lwazi)"]
+    Nginx["nginx — whatsapp-web<br/>React 19 SPA build<br/>Proxy /api/* &amp; /uploads/*"]
+    API["Fastify API — whatsapp-api<br/>Node.js 22 · Prisma 6 · JWT"]
+
+    subgraph ApiRoutes["HTTP routes"]
+      R1["Auth · Tenant · Templates"]
+      R2["WAHA session routes"]
+      R3["Knowledge · Media"]
+      R4["Inbox · Leads · Dashboard"]
+      R5["Webhook receiver<br/>/api/webhooks/waha"]
+      R6["Static /uploads (media)"]
+    end
+
+    subgraph ApiServices["Core services"]
+      Bot["Bot Engine<br/>routing · dedupe · handoff"]
+      AiSvc["AI Service<br/>RAG prompt · JSON parse"]
+      Delivery["Delivery Service<br/>humanized typing + delay"]
+      WahaClient["WAHA Client<br/>send · buttons/poll fallback"]
+    end
+
+    Data["Prisma ORM → SQLite / PostgreSQL<br/>AES-256-GCM tenant keys · JWT · rate limits"]
+    Isolation["Tenant isolation: every query scoped by tenantId<br/>WAHA session tenant_&lt;id&gt; → tenant"]
+
+    WAHA["WAHA Gateway — devlikeapro/waha:gows"]
+    subgraph WahaParts["WAHA internals"]
+      W1["REST API :3000 (X-Api-Key)<br/>sessions · sendText / Image / Video<br/>sendButtons · sendPoll · sendSeen / typing"]
+      W2["Session manager<br/>one session per tenant: tenant_&lt;id&gt;<br/>QR auth · status · restart"]
+      W3["Webhook emitter<br/>message · session.status · poll.vote<br/>X-Webhook-Secret header"]
+    end
+
+    VolSessions[("Volume ./.sessions<br/>WhatsApp auth keys per tenant")]
+    VolUploads[("Volume ./uploads<br/>JPEG / PNG / WebP / MP4 media")]
+    VolData[("Volume ./data<br/>SQLite waha-saas.db or PostgreSQL")]
+  end
+
+  WhatsApp["WhatsApp (Meta)<br/>GOWS WebSocket session<br/>QR-linked business number"]
+  Nvidia["NVIDIA NIM API<br/>integrate.api.nvidia.com<br/>Nemotron 3.5 Lightning<br/>RAG reply · structured JSON"]
+
+  Owner -- "HTTPS :80" --> Nginx
+  Nginx -- "/api + /uploads" --> API
+  API --- R1 & R2 & R3 & R4 & R5 & R6
+  R1 & R2 & R3 & R4 & R5 --> Bot & AiSvc & Delivery & WahaClient
+  API --> Bot
+  API --> Data
+  Data --> VolData
+  API --> Isolation
+  API -- "REST + X-Api-Key" --> WAHA
+  WAHA -- "webhook /api/webhooks/waha" --> R5
+  WAHA --> W1 & W2 & W3
+  WAHA --> VolSessions
+  API --> VolUploads
+  R6 --> VolUploads
+  WAHA -- "GOWS WebSocket" --> WhatsApp
+  WhatsApp -- "inbound messages / replies" --> Customer
+  Customer -- "messages" --> WhatsApp
+  AiSvc -- "HTTPS /v1/chat/completions<br/>tenant KB + history" --> Nvidia

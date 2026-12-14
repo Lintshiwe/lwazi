@@ -1,0 +1,16 @@
+{
+  "name": "waha-bot-saas",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Open-source multi-tenant WhatsApp Bot SaaS built on WAHA, Fastify, Prisma, React and NVIDIA NIM.",
+  "license": "MIT",
+  "scripts": {
+    "setup": "./setup.sh",
+    "dev:api": "npm --prefix api run dev",
+    "dev:web": "npm --prefix web run dev",
+    "build": "npm --prefix api run build && npm --prefix web run build",
+    "test": "npm --prefix api test",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down"
+  }
+}
