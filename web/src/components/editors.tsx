@@ -1,7 +1,8 @@
+import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { DAYS, DEFAULT_HOURS } from '../lib/format';
+import { DAYS, DEFAULT_HOURS, INDUSTRIES } from '../lib/format';
 import type { Button, DayHours } from '../types';
-import { Button as UiButton, Input } from './ui';
+import { Button as UiButton, Input, Select } from './ui';
 
 export function hoursForTenant(
   stored: Record<string, DayHours> | null | undefined
@@ -91,6 +92,8 @@ export function HoursEditor({
   );
 }
 
+export const MAX_MENU_OPTIONS = 12;
+
 export function WelcomeButtonsEditor({
   value,
   onChange,
@@ -100,10 +103,10 @@ export function WelcomeButtonsEditor({
 }) {
   const rows = value.length > 0 ? value : [];
 
-  const updateRow = (index: number, text: string) => {
+  const updateRow = (index: number, patch: Partial<Button>) => {
     onChange(
       rows.map((row, i) =>
-        i === index ? { id: row.id || `btn_${i + 1}`, text } : row
+        i === index ? { ...row, ...patch, id: row.id || `btn_${i + 1}` } : row
       )
     );
   };
@@ -113,30 +116,48 @@ export function WelcomeButtonsEditor({
   };
 
   const addRow = () => {
-    if (rows.length >= 3) return;
+    if (rows.length >= MAX_MENU_OPTIONS) return;
     onChange([...rows, { id: `btn_${rows.length + 1}`, text: '' }]);
   };
 
   return (
     <div className="space-y-2.5">
       {rows.map((row, index) => (
-        <div key={index} className="flex items-center gap-2">
+        <div key={index} className="grid grid-cols-[28px_64px_1fr_28px] items-center gap-2 sm:grid-cols-[28px_72px_minmax(0,1fr)_minmax(0,1.15fr)_32px]">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-paper text-xs font-semibold text-muted">
             {index + 1}
           </span>
           <Input
+            value={row.icon || ''}
+            maxLength={8}
+            aria-label={`Menu option ${index + 1} icon`}
+            placeholder="Icon"
+            title="Optional decorative emoji or symbol, for example a star, leaf, phone or clock"
+            onChange={(event) => updateRow(index, { icon: event.target.value })}
+            className="px-2 text-center text-sm"
+          />
+          <Input
             value={row.text}
-            maxLength={20}
+            maxLength={40}
+            aria-label={`Menu option ${index + 1} label`}
             placeholder={
-              index === 0 ? 'Book an appointment' : index === 1 ? 'See prices' : 'Talk to a human'
+              index === 0 ? 'Book an appointment' : index === 1 ? 'See prices' : 'Menu option'
             }
-            onChange={(event) => updateRow(index, event.target.value)}
+            onChange={(event) => updateRow(index, { text: event.target.value })}
+          />
+          <Input
+            value={row.url || ''}
+            maxLength={400}
+            aria-label={`Menu option ${index + 1} website link`}
+            placeholder="Optional link: https://..."
+            onChange={(event) => updateRow(index, { url: event.target.value })}
+            className="col-span-2 col-start-2 sm:col-span-1 sm:col-start-auto"
           />
           <button
             type="button"
             onClick={() => removeRow(index)}
-            aria-label="Remove button"
-            className="rounded-lg p-2 text-muted transition hover:bg-[#fbeaea] hover:text-danger"
+            aria-label="Remove menu option"
+            className="col-start-4 row-start-1 rounded-lg p-2 text-muted transition hover:bg-[#fbeaea] hover:text-danger sm:col-start-auto sm:row-start-auto"
           >
             <Trash2 size={16} />
           </button>
@@ -144,19 +165,75 @@ export function WelcomeButtonsEditor({
       ))}
       {rows.length === 0 && (
         <p className="rounded-lg border border-dashed border-line bg-paper/60 px-3.5 py-3 text-xs leading-relaxed text-muted">
-          No quick-reply buttons yet. Add up to three short options customers can tap in WhatsApp.
+          No menu options yet. Add up to 12 options with an optional decorative icon and website link.
+          Up to 3 plain options become tappable WhatsApp buttons on supported engines; more options,
+          or options with links, fall back to a poll or a numbered text menu with clickable links.
         </p>
       )}
-      <UiButton
-        type="button"
-        variant="secondary"
-        size="sm"
-        icon={<Plus size={15} />}
-        disabled={rows.length >= 3}
-        onClick={addRow}
+      <div className="flex flex-wrap items-center gap-3">
+        <UiButton
+          type="button"
+          variant="secondary"
+          size="sm"
+          icon={<Plus size={15} />}
+          disabled={rows.length >= MAX_MENU_OPTIONS}
+          onClick={addRow}
+        >
+          Add menu option ({rows.length}/{MAX_MENU_OPTIONS})
+        </UiButton>
+        <span className="text-[11px] text-muted">
+          Each option can have an icon and an optional link to your website or booking page.
+        </span>
+      </div>
+    </div>
+  );
+}
+
+const PRESET_INDUSTRIES = INDUSTRIES.filter((item) => item.value !== 'other');
+
+/** Business type picker with presets plus a free-text option for any other industry. */
+export function IndustrySelect({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const isPreset = value === '' || PRESET_INDUSTRIES.some((item) => item.value === value);
+  const [custom, setCustom] = useState(!isPreset);
+
+  return (
+    <div className="space-y-2">
+      <Select
+        value={!isPreset || value === 'other' ? '__custom__' : value}
+        onChange={(event) => {
+          const next = event.target.value;
+          if (next === '__custom__') {
+            setCustom(true);
+            if (isPreset) onChange('');
+            return;
+          }
+          setCustom(false);
+          onChange(next);
+        }}
       >
-        Add button ({rows.length}/3)
-      </UiButton>
+        <option value="">Not set</option>
+        {PRESET_INDUSTRIES.map((item) => (
+          <option key={item.value} value={item.value}>
+            {item.label}
+          </option>
+        ))}
+        <option value="__custom__">Other / custom business type</option>
+      </Select>
+      {custom && (
+        <Input
+          value={!isPreset && value !== 'other' ? value : ''}
+          maxLength={80}
+          placeholder="e.g. Law firm, pet grooming, photographer"
+          aria-label="Custom business type"
+          onChange={(event) => onChange(event.target.value)}
+        />
+      )}
     </div>
   );
 }

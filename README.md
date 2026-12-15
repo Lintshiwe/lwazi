@@ -23,7 +23,21 @@ Licensed under the [MIT License](./LICENSE).
 ## Highlights
 
 - **Self-serve multi-tenant onboarding**: register, 4-step wizard (business profile → WhatsApp
-  QR → knowledge & media → AI & welcome menu), all from the dashboard.
+  QR → knowledge & media → AI & welcome menu), all from the dashboard. Every profile field is
+  optional, including the business name at registration (a name is derived from the email).
+- **Demo media included**: new workspaces receive four sample photos (salon, trades, takeaway,
+  retail) in the media library, and the template picker shows matching preview images. The
+  samples are ordinary media assets marked with the `demo` tag, so the owner can delete them
+  from **Media** at any time and upload their own.
+- **Works for any business**: the four industry templates (salon, trades, takeaway, retail) are
+  optional starters. Pick **Other / custom business type** to type any industry, or skip
+  templates entirely and write your own knowledge, welcome message and menu.
+- **Flexible decorated menus**: the welcome and AI menus support up to 12 options, each with an
+  optional decorative icon and an optional website or booking link. You can also set a menu
+  heading and footer. Up to three plain options can be sent as native WhatsApp quick-reply
+  buttons on supported engines; larger menus or menus with links automatically fall back to a
+  poll or a numbered text menu with clickable links. A website field in the business profile is
+  shared with the AI so it can hand out the right link.
 - **Connect button starts the session**: clicking **Connect WhatsApp** in the dashboard or
   onboarding wizard creates/starts that tenant's WAHA session (`tenant_<id>`) and renders the
   live QR code with automatic refresh.
@@ -378,14 +392,18 @@ and run `./setup.sh`. The API + web + WAHA GOWS stack idles at roughly 350-550 M
 
 ## Dashboard guide
 
-- **Landing / Register / Login**: marketing page and email/password accounts (JWT, bcrypt).
+- **Landing / Register / Login**: marketing page with sample industry photos and email/password
+  accounts (JWT, bcrypt). The business name is optional at sign-up.
 - **Onboarding wizard**
-  1. Business profile, timezone (SAST by default) and weekly operating hours.
+  1. Business profile, timezone (SAST by default) and weekly operating hours. All fields are
+     optional and can be edited later; choose a preset business type or enter a custom one.
   2. WhatsApp connection: WAHA session is started automatically and the QR code is shown.
   3. Knowledge base + media library: add FAQs, pricing, services, hours, policies; upload
-     images, videos, voice notes and documents with trigger tags.
-  4. AI & welcome menu: choose an industry template, select a model, paste an NVIDIA key (or
-     use the platform key), customise the welcome message and up to three buttons.
+     images, videos, voice notes and documents with trigger tags. Four demo photos are already
+     listed and can be deleted.
+  4. AI & welcome menu: choose an industry template (with preview photo), select a model, paste
+     an NVIDIA key (or use the platform key), customise the welcome message, menu heading and
+     footer, and up to 12 menu options with optional icons and links.
 - **Dashboard**: stats (conversations, inbound today, leads, handoffs), connection panel with
   live QR, setup checklist, recent conversations and AI status.
 - **Inbox**: tenant conversations, live polling, message bubbles with media (photos, videos,
@@ -399,13 +417,16 @@ and run `./setup.sh`. The API + web + WAHA GOWS stack idles at roughly 350-550 M
 - **Knowledge**: searchable, editable entries (`faq`, `pricing`, `service`, `hours`, `policy`)
   with tags used by the AI.
 - **Media**: upload/copy URL/delete images, videos, voice notes and documents with captions and
-  tags. Media can be attached by the AI or sent manually from the inbox.
+  tags. Media can be attached by the AI or sent manually from the inbox. New workspaces start
+  with four demo photos; a note explains that they are samples for demonstration and can be
+  removed with the trash button.
 - **Leads**: filter by status, search, add/edit, change status inline, delete, export CSV.
   Changing a lead status also syncs the matching `Lwazi: <Status>` WhatsApp label onto the
   linked chat when the session is connected and labels are enabled (other labels are kept).
-- **Settings**: business profile and hours, WhatsApp session details, group support and lead
-  label sync toggles, business group list/create tool, AI toggles/key/model, welcome menu
-  editor, industry templates, and sign-out.
+- **Settings**: business profile (optional website, custom business type) and hours, WhatsApp
+  session details, group support and lead label sync toggles, business group list/create tool,
+  AI toggles/key/model, welcome menu editor (heading, footer, up to 12 options with icons and
+  links), industry templates with preview photos, and sign-out.
 
 ---
 
@@ -419,7 +440,7 @@ All endpoints are prefixed with `/api`. Authenticated endpoints expect
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/health` | Liveness/DB check, engine and whether a platform NVIDIA key is configured. |
-| `POST` | `/auth/register` | `{ email, password, businessName, ownerName?, phone? }` → `{ token, tenant }`. |
+| `POST` | `/auth/register` | `{ email, password, businessName?, ownerName?, phone? }` → `{ token, tenant }`. If `businessName` is omitted a name is derived from the email. Four demo media assets are seeded. |
 | `POST` | `/auth/login` | `{ email, password }` → `{ token, tenant }`. |
 | `POST` | `/webhooks/waha` | WAHA events (`message`, `session.status`, `poll.vote`, `message.ack`, `message.reaction`). Requires `X-Webhook-Secret`. |
 
@@ -430,11 +451,11 @@ All endpoints are prefixed with `/api`. Authenticated endpoints expect
 | `GET` | `/auth/me` | Current tenant profile and settings. |
 | `POST` | `/auth/logout` | Stateless acknowledgement. |
 | `GET` | `/tenant` | Tenant profile. |
-| `PUT` | `/tenant` | Update business profile, timezone, industry, operating hours, onboarding flags. |
-| `PUT` | `/tenant/settings` | Update `aiEnabled`, `handoffEnabled`, `groupsEnabled`, `labelsEnabled`, `nvidiaApiKey`, `clearNvidiaKey`, `nvidiaModel`, `welcomeMessage`, `welcomeButtons`. |
+| `PUT` | `/tenant` | Update business profile (`businessName`, `ownerName`, `phone`, `website`, `timezone`, free-text `industry`), operating hours, onboarding flags. `website` accepts a full `http(s)://` URL or a bare domain and is normalised to `https://`. |
+| `PUT` | `/tenant/settings` | Update `aiEnabled`, `handoffEnabled`, `groupsEnabled`, `labelsEnabled`, `nvidiaApiKey`, `clearNvidiaKey`, `nvidiaModel`, `welcomeMessage`, `welcomeButtons` (up to 12 items: `{ id?, text, icon?, url? }` or plain strings), `menuHeader`, `menuFooter`. Menu links must be valid `http(s)` URLs or bare domains. |
 | `GET` | `/ai/models` | Available models, default, platform-key availability and selected model. |
 | `GET` | `/templates` | Industry starter templates. |
-| `POST` | `/tenant/templates/:key/apply` | Apply template knowledge + welcome menu (`salon`, `trades`, `takeaway`, `retail`). |
+| `POST` | `/tenant/templates/:key/apply` | Apply optional starter knowledge + welcome menu (`salon`, `trades`, `takeaway`, `retail`). Demo media is seeded if the workspace has none yet. |
 
 ### WhatsApp session
 
@@ -573,7 +594,10 @@ cd web && npm run build
 | AI replies with handoff every time | No knowledge entries yet, or no NVIDIA key configured. Add knowledge in the dashboard and set `NVIDIA_API_KEY` or a tenant key in Settings. |
 | AI errors mentioning 410/404 model | The model is retired or unavailable for your key. Choose a verified model in Settings (see [Models](#models)). |
 | Images/videos not delivered on WhatsApp | Uploaded media must be reachable from WAHA via `WAHA_MEDIA_BASE_URL` (default `http://api:3000`); verify the URL in **Media → Copy URL** inside the Docker network. |
-| Native buttons not appearing | GOWS/WPP fallbacks use a poll or numbered text menu automatically. Use `WAHA_ENGINE=WEBJS` with the full `latest` image for native quick-reply buttons. |
+| Native buttons not appearing | GOWS/WPP fallbacks use a poll or numbered text menu automatically, and menus with more than three options or any website link always use a poll or numbered text menu (links stay visible). Use `WAHA_ENGINE=WEBJS` with the full `latest` image for native quick-reply buttons. |
+| `504 Gateway Time-out` from nginx | Usually WAHA is still booting or overloaded, so session status calls are slow. Lwazi caches live session status briefly and uses short WAHA status timeouts (`4 s`), and nginx proxy timeouts are `60 s`. If the whole server is swapping (for example a 1 GB VPS pulling a large image), wait for WAHA to finish booting and check `docker compose ps` / `free -m`. The dashboard shows a friendly retry message instead of raw gateway HTML. |
+| Menu shows old three buttons after I edited it | The saved `welcomeButtons` JSON may be replaced when a template is applied. Re-apply or edit the menu in **Settings → Welcome menu**; use **Restart session** only after saving settings. |
+| Demo photos do not fit my business | They are sample assets tagged `demo`. Delete them in **Media** with the trash button, or upload your own images and use those in the knowledge/prompt flow. |
 | `prisma db push` fails on PostgreSQL | Ensure the database is reachable from the API container and `DATABASE_URL` starts with `postgresql://`. Rebuild the API image after changing the URL if the provider schema changed. |
 | First `docker compose up` is slow | Pulling the WAHA image (with Chromium) takes a while. Use `WAHA_IMAGE=devlikeapro/waha:gows` for a much smaller download. |
 
@@ -585,8 +609,10 @@ cd web && npm run build
 - Tenant NVIDIA keys are encrypted at rest with AES-256-GCM derived from `JWT_SECRET`.
 - WAHA API key and webhook secret protect the WAHA↔API boundary.
 - Webhooks are processed asynchronously after the response; failures are logged.
-- Uploads are restricted to JPEG/PNG/WebP/MP4, size-limited, stored per tenant, and served
-  statically from `/uploads`.
+- Uploads are restricted to images (JPEG/PNG/WebP), video (MP4), audio and common document
+  types, size-limited, stored per tenant, and served statically from `/uploads`.
+- Demo sample photos live in `api/assets/demo` (credited in `api/assets/demo/README.md`) and are
+  copied into each new tenant's upload folder. They are regular deletable media rows.
 - Security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`) are set by
   both nginx and the API. Put TLS in front of the dashboard in production.
 - Never commit `.env`, `data/`, `uploads/` or `.sessions/` (they are in `.gitignore`).

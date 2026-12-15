@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '../db';
 import { requireTenant } from '../lib/context';
 import { HttpError } from '../lib/http';
-import { refreshSessionState } from '../services/bot';
+import { invalidateSessionStateCache, refreshSessionState } from '../services/bot';
 import { WahaError, waha, type WahaSession } from '../services/waha';
 import { normalizePhoneInput } from '../services/wa-extras';
 
@@ -94,6 +94,7 @@ export async function wahaRoutes(app: FastifyInstance): Promise<void> {
       where: { tenantId: tenant.id },
       data: { wahaStatus: session.status },
     });
+    invalidateSessionStateCache(tenant.id);
     const state = await refreshSessionState(tenant.id, settings);
 
     return {
@@ -144,6 +145,7 @@ export async function wahaRoutes(app: FastifyInstance): Promise<void> {
       where: { tenantId: tenant.id },
       data: { wahaStatus: session.status },
     });
+    invalidateSessionStateCache(tenant.id);
     const state = await refreshSessionState(tenant.id, settings);
     return { ok: true, session: settings.wahaSession, ...state };
   });
@@ -159,6 +161,7 @@ export async function wahaRoutes(app: FastifyInstance): Promise<void> {
       where: { tenantId: tenant.id },
       data: { wahaStatus: 'STOPPED', wahaPhone: null, wahaPushName: null },
     });
+    invalidateSessionStateCache(tenant.id);
     return { ok: true, status: 'STOPPED' };
   });
 

@@ -93,16 +93,6 @@ export async function buildServer() {
     }
   });
 
-  await app.register(authRoutes, { prefix: '/api' });
-  await app.register(tenantRoutes, { prefix: '/api' });
-  await app.register(wahaRoutes, { prefix: '/api' });
-  await app.register(knowledgeRoutes, { prefix: '/api' });
-  await app.register(mediaRoutes, { prefix: '/api' });
-  await app.register(inboxRoutes, { prefix: '/api' });
-  await app.register(leadsRoutes, { prefix: '/api' });
-  await app.register(dashboardRoutes, { prefix: '/api' });
-  await app.register(webhookRoutes, { prefix: '/api' });
-
   app.setNotFoundHandler((_request, reply) => {
     return reply.code(404).send({ error: 'Not found' });
   });
@@ -150,6 +140,16 @@ export async function buildServer() {
       error: config.isProd ? 'Internal server error' : message,
     });
   });
+
+  await app.register(authRoutes, { prefix: '/api' });
+  await app.register(tenantRoutes, { prefix: '/api' });
+  await app.register(wahaRoutes, { prefix: '/api' });
+  await app.register(knowledgeRoutes, { prefix: '/api' });
+  await app.register(mediaRoutes, { prefix: '/api' });
+  await app.register(inboxRoutes, { prefix: '/api' });
+  await app.register(leadsRoutes, { prefix: '/api' });
+  await app.register(dashboardRoutes, { prefix: '/api' });
+  await app.register(webhookRoutes, { prefix: '/api' });
 
   return app;
 }

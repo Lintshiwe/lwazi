@@ -13,6 +13,7 @@ COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build
 
+COPY assets ./assets
 COPY scripts ./scripts
 COPY docker-entrypoint.sh ./
 RUN chmod +x docker-entrypoint.sh

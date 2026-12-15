@@ -246,6 +246,8 @@ async function runAiTurn(params: {
     text: ai.reply.trim(),
     media: selectedMedia ? mediaFromAsset(selectedMedia) : null,
     buttons,
+    menuHeader: settings.menuHeader,
+    menuFooter: settings.menuFooter,
   };
 
   let deliveryFailed = false;
@@ -492,6 +494,7 @@ export async function handleSessionStatus(sessionName: string, body: any): Promi
   if (Object.keys(update).length === 0) return;
 
   await db.tenantSettings.update({ where: { id: ctx.settings.id }, data: update });
+  invalidateSessionStateCache(ctx.tenant.id);
   console.log(`[webhook] session ${sessionName} -> ${update.wahaStatus || 'unchanged'}`);
 }
 
@@ -576,14 +579,30 @@ export interface LiveSessionState {
   engine?: string;
 }
 
-/** Query WAHA for the live session status and persist it. Returns STOPPED if unknown. */
+const sessionStateCache = new Map<string, { at: number; state: LiveSessionState }>();
+const SESSION_STATE_TTL_MS = 2500;
+
+/** Drop the short-lived live status cache after explicit connect/restart/disconnect actions. */
+export function invalidateSessionStateCache(tenantId?: string): void {
+  if (tenantId) sessionStateCache.delete(tenantId);
+  else sessionStateCache.clear();
+}
+
+/**
+ * Query WAHA for the live session status and persist it. Returns STOPPED if unknown.
+ * Results are cached briefly and the WAHA call has a short timeout so dashboard
+ * polling never piles up when the gateway is busy or restarting.
+ */
 export async function refreshSessionState(
   tenantId: string,
   settings: TenantSettings
 ): Promise<LiveSessionState> {
+  const cached = sessionStateCache.get(tenantId);
+  if (cached && Date.now() - cached.at < SESSION_STATE_TTL_MS) return cached.state;
+
   let session: WahaSession | null = null;
   try {
-    session = await waha.getSession(settings.wahaSession);
+    session = await waha.getSession(settings.wahaSession, 4000);
   } catch (err) {
     const status = (err as { status?: number }).status;
     if (status !== 404) {
@@ -609,7 +628,9 @@ export async function refreshSessionState(
       .catch(() => undefined);
   }
 
-  return { status: liveStatus, phone, pushName, engine: session?.engine };
+  const state: LiveSessionState = { status: liveStatus, phone, pushName, engine: session?.engine };
+  sessionStateCache.set(tenantId, { at: Date.now(), state });
+  return state;
 }
 
 export function hasNvidiaAccess(settings: TenantSettings): boolean {

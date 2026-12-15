@@ -20,6 +20,7 @@ model Tenant {
   phone              String?
   timezone           String   @default("Africa/Johannesburg")
   industry           String?
+  website            String?
   operatingHours     String? // JSON: { mon: { open, close, closed } ... }
   onboardingStep     Int      @default(1)
   onboardingComplete Boolean  @default(false)
@@ -47,7 +48,9 @@ model TenantSettings {
   nvidiaApiKey    String? // AES-256-GCM encrypted
   nvidiaModel     String   @default("nvidia/nemotron-3.5-lightning-30b-a3b")
   welcomeMessage  String?
-  welcomeButtons  String? // JSON array [{ id, text }]
+  welcomeButtons  String? // JSON array [{ id, text, icon?, url? }]
+  menuHeader      String?
+  menuFooter      String?
   handoffEnabled  Boolean  @default(true)
   groupsEnabled   Boolean  @default(false)
   labelsEnabled   Boolean  @default(true)

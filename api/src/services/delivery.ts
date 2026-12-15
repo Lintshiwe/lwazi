@@ -1,7 +1,7 @@
 import type { Message } from '@prisma/client';
 import { db } from '../db';
 import { mediaAbsoluteUrl } from '../config';
-import { normalizeButtons, type MenuButton } from './menu';
+import { formatMenuOption, normalizeButtons, type MenuButton } from './menu';
 import { supportsNativeButtons, waha } from './waha';
 import { previewForType } from './wa-extras';
 
@@ -18,6 +18,8 @@ export interface OutboundContent {
   text?: string;
   media?: OutboundMedia | null;
   buttons?: MenuButton[];
+  menuHeader?: string | null;
+  menuFooter?: string | null;
 }
 
 export interface SendOutboundParams {
@@ -74,46 +76,69 @@ export interface InteractiveResult {
   meta: Record<string, unknown>;
 }
 
+export interface MenuDecorations {
+  header?: string | null;
+  footer?: string | null;
+}
+
 /**
- * Send up to 3 quick replies with automatic fallback:
- * native buttons (WEBJS/WPP) -> poll -> numbered text menu.
+ * Send up to 12 menu options with automatic fallback:
+ * native buttons (WEBJS/WPP, at most 3 options without links) -> poll
+ * (options without links) -> numbered text menu with clickable links.
  */
 export async function deliverInteractive(
   session: string,
   chatId: string,
   body: string,
   buttonsInput: MenuButton[],
-  replyTo?: string | null
+  replyTo?: string | null,
+  decorations: MenuDecorations = {}
 ): Promise<InteractiveResult> {
   const buttons = normalizeButtons(buttonsInput);
   if (buttons.length === 0) throw new Error('No interactive options supplied');
+  const hasUrls = buttons.some((b) => Boolean(b.url));
+  const header = decorations.header?.trim() || '';
+  const footer = decorations.footer?.trim() || '';
 
-  if (supportsNativeButtons()) {
+  if (buttons.length <= 3 && !hasUrls && supportsNativeButtons()) {
     try {
-      const response = await waha.sendButtons(session, chatId, body, buttons);
-      return { kind: 'buttons', response, meta: { options: buttons, fallback: false } };
+      const nativeButtons = buttons.map((b) => ({
+        ...b,
+        text: `${b.icon ? `${b.icon} ` : ''}${b.text}`.slice(0, 60),
+      }));
+      const response = await waha.sendButtons(session, chatId, body, nativeButtons);
+      return {
+        kind: 'buttons',
+        response,
+        meta: { options: buttons, fallback: false, ...(header ? { header } : {}), ...(footer ? { footer } : {}) },
+      };
     } catch (err) {
       console.warn(`[delivery] Native buttons failed (${(err as Error).message}); falling back to poll.`);
     }
   }
 
-  try {
-    const pollTitle = (body.split('\n')[0] || 'Choose an option').slice(0, 120);
-    const response = await waha.sendPoll(session, chatId, pollTitle, buttons.map((b) => b.text));
-    return { kind: 'poll', response, meta: { options: buttons, fallback: true } };
-  } catch (err) {
-    console.warn(`[delivery] Poll fallback failed (${(err as Error).message}); using numbered text menu.`);
+  if (!hasUrls) {
+    try {
+      const pollTitle = (header || body.split('\n')[0] || 'Choose an option').slice(0, 120);
+      const options = buttons.map((b) => `${b.icon ? `${b.icon} ` : ''}${b.text}`);
+      const response = await waha.sendPoll(session, chatId, pollTitle, options);
+      return {
+        kind: 'poll',
+        response,
+        meta: { options: buttons, fallback: true, ...(header ? { header } : {}), ...(footer ? { footer } : {}) },
+      };
+    } catch (err) {
+      console.warn(`[delivery] Poll fallback failed (${(err as Error).message}); using numbered text menu.`);
+    }
   }
 
-  const lines = [
-    body.trim(),
-    '',
-    ...buttons.map((b, i) => `${i + 1}. ${b.text}`),
-    '',
-    'Reply with the number of your choice.',
-  ].filter((line, index) => line !== '' || index > 0);
+  const lines = [body.trim(), '', ...(header ? [header, ''] : []), ...buttons.map((b, i) => formatMenuOption(b, i)), '', 'Reply with the number of your choice.', ...(footer ? ['', footer] : [])];
   const response = await waha.sendText(session, chatId, lines.join('\n').trim(), replyTo || undefined);
-  return { kind: 'menu', response, meta: { options: buttons, fallback: true } };
+  return {
+    kind: 'menu',
+    response,
+    meta: { options: buttons, fallback: true, ...(header ? { header } : {}), ...(footer ? { footer } : {}) },
+  };
 }
 
 async function recordOutbound(params: {
@@ -256,7 +281,10 @@ export async function sendOutbound(params: SendOutboundParams): Promise<Message[
 
       if (buttons.length > 0) {
         const followUp = 'Choose an option below.';
-        const interactive = await deliverInteractive(session, chatId, followUp, buttons);
+        const interactive = await deliverInteractive(session, chatId, followUp, buttons, null, {
+          header: params.content.menuHeader,
+          footer: params.content.menuFooter,
+        });
         await setPendingMenu(conversationId, buttons);
         created.push(
           await recordOutbound({
@@ -274,7 +302,10 @@ export async function sendOutbound(params: SendOutboundParams): Promise<Message[
 
     if (buttons.length > 0) {
       const body = text || 'Choose an option:';
-      const interactive = await deliverInteractive(session, chatId, body, buttons, replyTo);
+      const interactive = await deliverInteractive(session, chatId, body, buttons, replyTo, {
+        header: params.content.menuHeader,
+        footer: params.content.menuFooter,
+      });
       await setPendingMenu(conversationId, buttons);
       created.push(
         await recordOutbound({

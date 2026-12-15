@@ -29,7 +29,7 @@ export class WahaError extends Error {
   }
 }
 
-async function wahaFetch(path: string, init: RequestInit = {}): Promise<Response> {
+async function wahaFetch(path: string, init: RequestInit = {}, timeoutMs = 20_000): Promise<Response> {
   const headers = new Headers(init.headers || {});
   if (config.wahaApiKey) headers.set('X-Api-Key', config.wahaApiKey);
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
@@ -39,7 +39,7 @@ async function wahaFetch(path: string, init: RequestInit = {}): Promise<Response
     response = await fetch(`${config.wahaBaseUrl}${path}`, {
       ...init,
       headers,
-      signal: init.signal || AbortSignal.timeout(20_000),
+      signal: init.signal || AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw new WahaError(
@@ -55,8 +55,8 @@ async function wahaFetch(path: string, init: RequestInit = {}): Promise<Response
   return response;
 }
 
-async function wahaJson<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await wahaFetch(path, init);
+async function wahaJson<T>(path: string, init: RequestInit = {}, timeoutMs = 20_000): Promise<T> {
+  const response = await wahaFetch(path, init, timeoutMs);
   const text = await response.text();
   if (!text) return {} as T;
   try {
@@ -71,8 +71,8 @@ export const waha = {
     return wahaJson<WahaSession[]>('/api/sessions');
   },
 
-  async getSession(name: string): Promise<WahaSession> {
-    return wahaJson<WahaSession>(`/api/sessions/${encodeURIComponent(name)}`);
+  async getSession(name: string, timeoutMs = 20_000): Promise<WahaSession> {
+    return wahaJson<WahaSession>(`/api/sessions/${encodeURIComponent(name)}`, {}, timeoutMs);
   },
 
   async createSession(name: string): Promise<WahaSession> {

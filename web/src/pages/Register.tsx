@@ -32,7 +32,7 @@ export function RegisterPage() {
       const res = await api<{ token: string; tenant: Tenant }>('/auth/register', {
         method: 'POST',
         json: {
-          businessName: businessName.trim(),
+          businessName: businessName.trim() || undefined,
           ownerName: ownerName.trim() || undefined,
           email: email.trim(),
           phone: phone.trim() || undefined,
@@ -65,11 +65,10 @@ export function RegisterPage() {
     >
       <form onSubmit={onSubmit} className="space-y-4" noValidate>
         {error && <Alert>{error}</Alert>}
-        <Field label="Business name">
+        <Field label="Business name" hint="Optional. You can add or change it later.">
           <div className="relative">
             <Building2 size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" />
             <Input
-              required
               autoFocus
               maxLength={120}
               placeholder="e.g. Sizwe’s Barbershop"

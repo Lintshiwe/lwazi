@@ -1,6 +1,8 @@
 export interface Button {
   id: string;
   text: string;
+  icon?: string;
+  url?: string;
 }
 
 export interface DayHours {
@@ -19,6 +21,8 @@ export interface TenantSettings {
   hasNvidiaKey: boolean;
   welcomeMessage: string | null;
   welcomeButtons: Button[];
+  menuHeader: string | null;
+  menuFooter: string | null;
   handoffEnabled: boolean;
   groupsEnabled: boolean;
   labelsEnabled: boolean;
@@ -30,6 +34,7 @@ export interface Tenant {
   businessName: string;
   ownerName: string | null;
   phone: string | null;
+  website: string | null;
   timezone: string;
   industry: string | null;
   operatingHours: Record<string, DayHours>;

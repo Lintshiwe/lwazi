@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../context';
-import { INDUSTRIES, KNOWLEDGE_TYPES, TIMEZONES, fileSize } from '../lib/format';
+import { KNOWLEDGE_TYPES, TIMEZONES, fileSize } from '../lib/format';
 import type {
   AiModelsResponse,
   Button,
@@ -43,7 +43,7 @@ import {
 } from '../components/ui';
 import { ConnectPanel } from '../components/ConnectPanel';
 import { Logo } from '../components/Logo';
-import { HoursEditor, WelcomeButtonsEditor, hoursForTenant } from '../components/editors';
+import { HoursEditor, IndustrySelect, WelcomeButtonsEditor, hoursForTenant } from '../components/editors';
 
 const STEPS = [
   { n: 1, label: 'Business', icon: Building2 },
@@ -69,8 +69,9 @@ export function OnboardingPage() {
     businessName: tenant?.businessName || '',
     ownerName: tenant?.ownerName || '',
     phone: tenant?.phone || '',
+    website: tenant?.website || '',
     timezone: tenant?.timezone || 'Africa/Johannesburg',
-    industry: tenant?.industry || 'salon',
+    industry: tenant?.industry || '',
   });
   const [hours, setHours] = useState<Record<string, DayHours>>(() =>
     hoursForTenant(tenant?.operatingHours)
@@ -100,8 +101,10 @@ export function OnboardingPage() {
   const [clearKey, setClearKey] = useState(false);
   const [welcomeMessage, setWelcomeMessage] = useState(tenant?.settings.welcomeMessage || '');
   const [welcomeButtons, setWelcomeButtons] = useState<Button[]>(
-    (tenant?.settings.welcomeButtons || []).map((b, i) => ({ id: b.id || `btn_${i + 1}`, text: b.text }))
+    (tenant?.settings.welcomeButtons || []).map((b, i) => ({ ...b, id: b.id || `btn_${i + 1}`, text: b.text }))
   );
+  const [menuHeader, setMenuHeader] = useState(tenant?.settings.menuHeader || '');
+  const [menuFooter, setMenuFooter] = useState(tenant?.settings.menuFooter || '');
 
   const timezoneOptions = useMemo(() => {
     const all = [...TIMEZONES];
@@ -178,27 +181,27 @@ export function OnboardingPage() {
     setWelcomeMessage(tenant.settings.welcomeMessage || '');
     setWelcomeButtons(
       (tenant.settings.welcomeButtons || []).map((b, i) => ({
+        ...b,
         id: b.id || `btn_${i + 1}`,
         text: b.text,
       }))
     );
+    setMenuHeader(tenant.settings.menuHeader || '');
+    setMenuFooter(tenant.settings.menuFooter || '');
   }, [step]);
 
   /* ---------- Actions ---------- */
   const saveStep1 = async () => {
-    if (!profile.businessName.trim()) {
-      setError('Please enter your business name.');
-      return;
-    }
     setBusy(true);
     setError('');
     try {
       await saveTenant({
-        businessName: profile.businessName.trim(),
+        businessName: profile.businessName.trim() || tenant?.businessName || 'My business',
         ownerName: profile.ownerName.trim() || null,
         phone: profile.phone.trim() || null,
+        website: profile.website.trim() || null,
         timezone: profile.timezone || 'Africa/Johannesburg',
-        industry: profile.industry || null,
+        industry: profile.industry.trim() || null,
         operatingHours: hours,
         onboardingStep: Math.max(tenant?.onboardingStep || 1, 2),
       });
@@ -321,10 +324,13 @@ export function OnboardingPage() {
       setWelcomeMessage(res.tenant.settings.welcomeMessage || '');
       setWelcomeButtons(
         (res.tenant.settings.welcomeButtons || []).map((b, i) => ({
+          ...b,
           id: b.id || `btn_${i + 1}`,
           text: b.text,
         }))
       );
+      setMenuHeader(res.tenant.settings.menuHeader || '');
+      setMenuFooter(res.tenant.settings.menuFooter || '');
       if (res.tenant.industry) {
         setProfile((current) => ({ ...current, industry: res.tenant.industry || current.industry }));
       }
@@ -345,9 +351,16 @@ export function OnboardingPage() {
         handoffEnabled,
         nvidiaModel: model || modelsInfo?.defaultModel,
         welcomeMessage: welcomeMessage.trim() || null,
+        menuHeader: menuHeader.trim() || null,
+        menuFooter: menuFooter.trim() || null,
         welcomeButtons: welcomeButtons
           .filter((b) => b.text.trim())
-          .map((b, i) => ({ id: b.id || `btn_${i + 1}`, text: b.text.trim().slice(0, 20) })),
+          .map((b, i) => ({
+            id: b.id || `btn_${i + 1}`,
+            text: b.text.trim().slice(0, 40),
+            ...(b.icon?.trim() ? { icon: b.icon.trim().slice(0, 8) } : {}),
+            ...(b.url?.trim() ? { url: b.url.trim() } : {}),
+          })),
       };
       if (clearKey) settingsPayload.clearNvidiaKey = true;
       if (apiKey.trim()) settingsPayload.nvidiaApiKey = apiKey.trim();
@@ -468,8 +481,11 @@ export function OnboardingPage() {
         {step === 1 && (
           <div className="space-y-5">
             <Card>
+              <p className="mb-4 text-xs leading-relaxed text-muted">
+                Every profile field is optional. Add what you know now and update the rest anytime in Settings.
+              </p>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Business name">
+                <Field label="Business name" hint="Optional.">
                   <Input
                     value={profile.businessName}
                     onChange={(event) =>
@@ -479,7 +495,7 @@ export function OnboardingPage() {
                     maxLength={120}
                   />
                 </Field>
-                <Field label="Owner / contact name">
+                <Field label="Owner / contact name" hint="Optional.">
                   <Input
                     value={profile.ownerName}
                     onChange={(event) => setProfile({ ...profile, ownerName: event.target.value })}
@@ -487,7 +503,7 @@ export function OnboardingPage() {
                     maxLength={120}
                   />
                 </Field>
-                <Field label="Business WhatsApp / phone" hint="Used in replies if customers ask for a callback number.">
+                <Field label="Business WhatsApp / phone" hint="Optional. Used when customers ask for a callback number.">
                   <Input
                     value={profile.phone}
                     onChange={(event) => setProfile({ ...profile, phone: event.target.value })}
@@ -495,17 +511,20 @@ export function OnboardingPage() {
                     maxLength={40}
                   />
                 </Field>
-                <Field label="Industry">
-                  <Select
+                <Field label="Website" hint="Optional. Your website or booking page; the AI can share it.">
+                  <Input
+                    type="url"
+                    value={profile.website}
+                    onChange={(event) => setProfile({ ...profile, website: event.target.value })}
+                    placeholder="https://yourbusiness.co.za"
+                    maxLength={300}
+                  />
+                </Field>
+                <Field label="Business type" hint="Pick a preset or type any custom industry.">
+                  <IndustrySelect
                     value={profile.industry}
-                    onChange={(event) => setProfile({ ...profile, industry: event.target.value })}
-                  >
-                    {INDUSTRIES.map((item) => (
-                      <option key={item.value} value={item.value}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </Select>
+                    onChange={(next) => setProfile({ ...profile, industry: next })}
+                  />
                 </Field>
                 <Field label="Timezone" hint="Used for opening hours and appointment context.">
                   <Select
@@ -835,6 +854,12 @@ export function OnboardingPage() {
                         key={template.key}
                         className="flex flex-col rounded-xl border border-line bg-paper/40 p-4"
                       >
+                        <img
+                          src={`/demo/${template.key}.jpg`}
+                          alt={`${template.name} sample`}
+                          loading="lazy"
+                          className="mb-3 h-32 w-full rounded-lg object-cover"
+                        />
                         <div className="flex items-start justify-between gap-2">
                           <h3 className="text-sm font-semibold text-ink">{template.name}</h3>
                           {isApplied && (
@@ -965,7 +990,32 @@ export function OnboardingPage() {
                     placeholder="Hi! Welcome to {business}. How can we help you today?"
                   />
                 </Field>
-                <Field label="Welcome buttons" hint="Up to 3 buttons, 20 characters each.">
+                <Field
+                  label="Menu heading (optional)"
+                  hint="Shown above the numbered menu when WhatsApp buttons are unavailable or links are added."
+                >
+                  <Input
+                    value={menuHeader}
+                    onChange={(event) => setMenuHeader(event.target.value)}
+                    maxLength={200}
+                    placeholder="Choose what you need:"
+                  />
+                </Field>
+                <Field
+                  label="Menu footer (optional)"
+                  hint="A short closing line below the options."
+                >
+                  <Input
+                    value={menuFooter}
+                    onChange={(event) => setMenuFooter(event.target.value)}
+                    maxLength={300}
+                    placeholder="Reply with a number or tap an option."
+                  />
+                </Field>
+                <Field
+                  label="Quick-reply menu options"
+                  hint="Up to 12 options. Add an optional decorative icon and website link to each."
+                >
                   <WelcomeButtonsEditor value={welcomeButtons} onChange={setWelcomeButtons} />
                 </Field>
               </div>

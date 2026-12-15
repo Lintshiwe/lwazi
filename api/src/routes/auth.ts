@@ -5,6 +5,16 @@ import { db } from '../db';
 import { requireTenant } from '../lib/context';
 import { HttpError } from '../lib/http';
 import { publicTenant } from '../types';
+import { seedDemoMedia } from '../services/demo-media';
+
+function businessNameFromEmail(email: string): string {
+  const local = email.split('@')[0] || '';
+  const name = local
+    .replace(/[._-]+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+  return name || 'My business';
+}
 
 const emailSchema = z
   .string()
@@ -16,7 +26,7 @@ const emailSchema = z
 const registerSchema = z.object({
   email: emailSchema,
   password: z.string().min(8, 'Password must be at least 8 characters').max(200),
-  businessName: z.string().trim().min(1, 'Business name is required').max(120),
+  businessName: z.string().trim().max(120).optional(),
   ownerName: z.string().trim().max(120).optional(),
   phone: z.string().trim().max(40).optional(),
 });
@@ -41,7 +51,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           data: {
             email: input.email,
             passwordHash,
-            businessName: input.businessName,
+            businessName: input.businessName || businessNameFromEmail(input.email),
             ownerName: input.ownerName || null,
             phone: input.phone || null,
             onboardingStep: 1,
@@ -56,6 +66,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         return { tenant: created, settings: createdSettings };
       });
 
+      await seedDemoMedia(tenant.id).catch(() => 0);
       const token = app.jwt.sign({ tenantId: tenant.id, email: tenant.email }, { expiresIn: '30d' });
       return reply.code(201).send({ token, tenant: publicTenant(tenant, settings) });
     }

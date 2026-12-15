@@ -63,10 +63,11 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
 
   if (!res.ok) {
     const payload = (data || {}) as { error?: string; detail?: string; details?: unknown };
-    const message =
-      payload.error ||
-      payload.detail ||
-      (typeof data === 'string' && data ? data : `Request failed (${res.status})`);
+    const fallback =
+      res.status === 502 || res.status === 503 || res.status === 504
+        ? 'The server is busy or restarting. Please try again in a moment.'
+        : `Request failed (${res.status})`;
+    const message = payload.error || payload.detail || fallback;
     if (res.status === 401 && auth && !path.startsWith('/auth/login') && !path.startsWith('/auth/register')) {
       setToken(null);
       if (!window.location.pathname.startsWith('/login')) {

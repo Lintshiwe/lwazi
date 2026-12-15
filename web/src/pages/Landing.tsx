@@ -84,24 +84,28 @@ const STEPS = [
 
 const INDUSTRIES = [
   {
+    key: 'salon',
     icon: Scissors,
     name: 'Salon & Barbershop',
     tagline: 'Price lists, style photos and Saturday bookings.',
     prompts: ['How much for a fade and beard trim?', 'Show me your braid styles', 'Book me for Saturday'],
   },
   {
+    key: 'trades',
     icon: Wrench,
     name: 'Trades & Plumber',
     tagline: 'Service areas, call-out fees and emergency triage.',
     prompts: ['Do you cover Sandton?', 'What is your call-out fee?', 'I have a burst geyser'],
   },
   {
+    key: 'takeaway',
     icon: UtensilsCrossed,
     name: 'Takeaway & Restaurant',
     tagline: 'Menus, specials, delivery zones and collection times.',
     prompts: ['Send me tonight’s specials', 'Do you deliver to Randburg?', 'How long for a large order?'],
   },
   {
+    key: 'retail',
     icon: ShoppingBag,
     name: 'Retail & E-Commerce',
     tagline: 'Product info, stock checks and order updates.',
@@ -436,8 +440,15 @@ export function LandingPage() {
           {INDUSTRIES.map((industry) => (
             <div
               key={industry.name}
-              className="flex flex-col rounded-2xl border border-line bg-white p-6 shadow-soft transition hover:border-[#d3c9bd] hover:shadow-lift"
+              className="flex flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-soft transition hover:border-[#d3c9bd] hover:shadow-lift"
             >
+              <img
+                src={`/demo/${industry.key}.jpg`}
+                alt={`${industry.name} example`}
+                loading="lazy"
+                className="h-40 w-full object-cover"
+              />
+              <div className="flex flex-1 flex-col p-6">
               <div className="flex items-start justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-brand-soft text-brand-dark">
@@ -462,6 +473,7 @@ export function LandingPage() {
                     “{prompt}”
                   </div>
                 ))}
+              </div>
               </div>
             </div>
           ))}

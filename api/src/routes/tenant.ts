@@ -6,7 +6,8 @@ import { requireTenant } from '../lib/context';
 import { encryptSecret } from '../lib/crypto';
 import { HttpError } from '../lib/http';
 import { AI_MODELS } from '../services/ai';
-import { normalizeButtons } from '../services/menu';
+import { normalizeButtons, normalizeUrl } from '../services/menu';
+import { seedDemoMedia } from '../services/demo-media';
 import { publicTenant } from '../types';
 import { config } from '../config';
 
@@ -21,7 +22,8 @@ const updateTenantSchema = z.object({
   ownerName: z.string().trim().max(120).nullable().optional(),
   phone: z.string().trim().max(40).nullable().optional(),
   timezone: z.string().trim().min(1).max(80).optional(),
-  industry: z.string().trim().max(60).nullable().optional(),
+  industry: z.string().trim().max(80).nullable().optional(),
+  website: z.string().trim().max(300).nullable().optional(),
   operatingHours: z.record(hoursDaySchema).optional(),
   onboardingStep: z.number().int().min(1).max(4).optional(),
   onboardingComplete: z.boolean().optional(),
@@ -35,15 +37,23 @@ const updateSettingsSchema = z.object({
   nvidiaApiKey: z.string().trim().min(8).max(200).optional(),
   clearNvidiaKey: z.boolean().optional(),
   nvidiaModel: z.string().trim().min(1).max(120).optional(),
-  welcomeMessage: z.string().trim().max(500).nullable().optional(),
+  welcomeMessage: z.string().trim().max(1000).nullable().optional(),
+  menuHeader: z.string().trim().max(200).nullable().optional(),
+  menuFooter: z.string().trim().max(300).nullable().optional(),
   welcomeButtons: z
     .array(
       z.union([
         z.string(),
-        z.object({ id: z.string().optional(), text: z.string().optional(), label: z.string().optional() }),
+        z.object({
+          id: z.string().optional(),
+          text: z.string().optional(),
+          label: z.string().optional(),
+          icon: z.string().max(16).optional(),
+          url: z.string().max(400).optional(),
+        }),
       ])
     )
-    .max(3)
+    .max(12)
     .optional(),
 });
 
@@ -67,6 +77,16 @@ export async function tenantRoutes(app: FastifyInstance): Promise<void> {
       }
     }
 
+    let website: string | null | undefined;
+    if (input.website !== undefined) {
+      if (!input.website) website = null;
+      else {
+        const clean = normalizeUrl(input.website);
+        if (!clean) throw new HttpError(400, 'Enter a valid website URL (for example https://example.co.za).');
+        website = clean;
+      }
+    }
+
     let operatingHours: string | undefined;
     if (input.operatingHours) {
       const cleaned: Record<string, { open: string; close: string; closed: boolean }> = {};
@@ -84,6 +104,7 @@ export async function tenantRoutes(app: FastifyInstance): Promise<void> {
         ...(input.phone !== undefined ? { phone: input.phone || null } : {}),
         ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
         ...(input.industry !== undefined ? { industry: input.industry || null } : {}),
+        ...(website !== undefined ? { website } : {}),
         ...(operatingHours !== undefined ? { operatingHours } : {}),
         ...(input.onboardingStep !== undefined ? { onboardingStep: input.onboardingStep } : {}),
         ...(input.onboardingComplete !== undefined ? { onboardingComplete: input.onboardingComplete } : {}),
@@ -104,7 +125,16 @@ export async function tenantRoutes(app: FastifyInstance): Promise<void> {
     if (input.labelsEnabled !== undefined) data.labelsEnabled = input.labelsEnabled;
     if (input.nvidiaModel !== undefined) data.nvidiaModel = input.nvidiaModel;
     if (input.welcomeMessage !== undefined) data.welcomeMessage = input.welcomeMessage || null;
+    if (input.menuHeader !== undefined) data.menuHeader = input.menuHeader || null;
+    if (input.menuFooter !== undefined) data.menuFooter = input.menuFooter || null;
     if (input.welcomeButtons !== undefined) {
+      for (const option of input.welcomeButtons) {
+        if (option && typeof option === 'object' && typeof option.url === 'string' && option.url.trim()) {
+          if (!normalizeUrl(option.url)) {
+            throw new HttpError(400, 'One of the menu links is not a valid URL. Use a full http(s) link or a domain like example.co.za.');
+          }
+        }
+      }
       data.welcomeButtons = JSON.stringify(normalizeButtons(input.welcomeButtons));
     }
     if (input.clearNvidiaKey) {
@@ -179,6 +209,10 @@ export async function tenantRoutes(app: FastifyInstance): Promise<void> {
         data: { industry: tenant.industry || template.key },
       }),
     ]);
+
+    await seedDemoMedia(tenant.id, template.key).catch((err) => {
+      console.warn(`[demo] seed failed for ${tenant.id}: ${(err as Error).message}`);
+    });
 
     const updatedTenant = await db.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
     return {

@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Tenant, TenantSettings } from '@prisma/client';
+import { normalizeButtons, type MenuButton } from './services/menu';
 
 export interface JwtPayload {
   tenantId: string;
@@ -37,7 +38,9 @@ export interface PublicSettings {
   nvidiaModel: string;
   hasNvidiaKey: boolean;
   welcomeMessage: string | null;
-  welcomeButtons: Array<{ id: string; text: string }>;
+  welcomeButtons: MenuButton[];
+  menuHeader: string | null;
+  menuFooter: string | null;
   handoffEnabled: boolean;
   groupsEnabled: boolean;
   labelsEnabled: boolean;
@@ -53,7 +56,9 @@ export function publicSettings(settings: TenantSettings): PublicSettings {
     nvidiaModel: settings.nvidiaModel,
     hasNvidiaKey: Boolean(settings.nvidiaApiKey),
     welcomeMessage: settings.welcomeMessage,
-    welcomeButtons: parseJson<Array<{ id: string; text: string }>>(settings.welcomeButtons, []),
+    welcomeButtons: normalizeButtons(parseJson<unknown>(settings.welcomeButtons, [])),
+    menuHeader: settings.menuHeader,
+    menuFooter: settings.menuFooter,
     handoffEnabled: settings.handoffEnabled,
     groupsEnabled: settings.groupsEnabled,
     labelsEnabled: settings.labelsEnabled,
@@ -69,6 +74,7 @@ export function publicTenant(tenant: Tenant, settings: TenantSettings) {
     phone: tenant.phone,
     timezone: tenant.timezone,
     industry: tenant.industry,
+    website: tenant.website,
     operatingHours: parseJson<Record<string, { open: string; close: string; closed: boolean }>>(
       tenant.operatingHours,
       {}

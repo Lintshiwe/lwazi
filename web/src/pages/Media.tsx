@@ -139,6 +139,12 @@ export function MediaPage() {
         </Alert>
       )}
 
+      {assets.some((asset) => (asset.tags || '').toLowerCase().includes('demo')) && (
+        <Alert tone="info" className="mb-5">
+          Sample images are included for demonstration. Delete any you do not want with the trash button on each card, then upload your own photos, voice notes or documents.
+        </Alert>
+      )}
+
       <Card className="mb-6">
         <div className="mb-4 flex items-center gap-2.5">
           <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-paper text-ink-soft">

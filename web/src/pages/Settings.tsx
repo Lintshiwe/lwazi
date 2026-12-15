@@ -43,8 +43,8 @@ import {
   useToast,
 } from '../components/ui';
 import { ConnectPanel } from '../components/ConnectPanel';
-import { HoursEditor, WelcomeButtonsEditor, hoursForTenant } from '../components/editors';
-import { INDUSTRIES, TIMEZONES, daySummary } from '../lib/format';
+import { HoursEditor, IndustrySelect, WelcomeButtonsEditor, hoursForTenant } from '../components/editors';
+import { TIMEZONES, daySummary } from '../lib/format';
 
 type Section = 'business' | 'whatsapp' | 'ai' | 'welcome' | 'templates' | 'account';
 
@@ -167,6 +167,7 @@ function BusinessSection({
   const [businessName, setBusinessName] = useState(tenant.businessName);
   const [ownerName, setOwnerName] = useState(tenant.ownerName || '');
   const [phone, setPhone] = useState(tenant.phone || '');
+  const [website, setWebsite] = useState(tenant.website || '');
   const [timezone, setTimezone] = useState(tenant.timezone || 'Africa/Johannesburg');
   const [industry, setIndustry] = useState(tenant.industry || '');
   const [hours, setHours] = useState<Record<string, DayHours>>(() => hoursForTenant(tenant.operatingHours));
@@ -178,18 +179,15 @@ function BusinessSection({
     setBusinessName(tenant.businessName);
     setOwnerName(tenant.ownerName || '');
     setPhone(tenant.phone || '');
+    setWebsite(tenant.website || '');
     setTimezone(tenant.timezone || 'Africa/Johannesburg');
     setIndustry(tenant.industry || '');
     setHours(hoursForTenant(tenant.operatingHours));
-  }, [tenant.id, tenant.businessName, tenant.ownerName, tenant.phone, tenant.timezone, tenant.industry]);
+  }, [tenant.id, tenant.businessName, tenant.ownerName, tenant.phone, tenant.website, tenant.timezone, tenant.industry]);
 
   const timezoneOptions = TIMEZONES.includes(timezone) ? TIMEZONES : [timezone, ...TIMEZONES];
 
   async function save() {
-    if (!businessName.trim()) {
-      setError('Business name is required.');
-      return;
-    }
     setSaving(true);
     setError('');
     setSaved(false);
@@ -197,11 +195,12 @@ function BusinessSection({
       const res = await api<{ tenant: Tenant }>('/tenant', {
         method: 'PUT',
         json: {
-          businessName: businessName.trim(),
+          businessName: businessName.trim() || tenant.businessName,
           ownerName: ownerName.trim() || null,
           phone: phone.trim() || null,
+          website: website.trim() || null,
           timezone,
-          industry: industry || null,
+          industry: industry.trim() || null,
           operatingHours: hours,
         },
       });
@@ -229,24 +228,31 @@ function BusinessSection({
       )}
 
       <div className="mt-5 grid gap-4 sm:grid-cols-2">
-        <Field label="Business name">
-          <Input value={businessName} onChange={(e) => setBusinessName(e.target.value)} maxLength={120} />
+        <Field label="Business name" hint="Optional. A default is derived from your email until you set one.">
+          <Input
+            value={businessName}
+            onChange={(e) => setBusinessName(e.target.value)}
+            placeholder="e.g. Sizwe's Barbershop"
+            maxLength={120}
+          />
         </Field>
-        <Field label="Owner name">
+        <Field label="Owner name" hint="Optional.">
           <Input value={ownerName} onChange={(e) => setOwnerName(e.target.value)} maxLength={120} />
         </Field>
-        <Field label="Business phone">
+        <Field label="Business phone" hint="Optional.">
           <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+27 82 123 4567" maxLength={40} />
         </Field>
-        <Field label="Industry">
-          <Select value={industry} onChange={(e) => setIndustry(e.target.value)}>
-            <option value="">Not set</option>
-            {INDUSTRIES.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </Select>
+        <Field label="Website" hint="Optional. Shared with the AI so it can send customers your link.">
+          <Input
+            type="url"
+            value={website}
+            onChange={(e) => setWebsite(e.target.value)}
+            placeholder="https://yourbusiness.co.za"
+            maxLength={300}
+          />
+        </Field>
+        <Field label="Business type" hint="Choose a preset or type any custom industry.">
+          <IndustrySelect value={industry} onChange={setIndustry} />
         </Field>
         <Field label="Timezone" hint="Used for opening hours and handoff messages." className="sm:col-span-2">
           <Select value={timezone} onChange={(e) => setTimezone(e.target.value)}>
@@ -750,18 +756,28 @@ function WelcomeSection({
 }) {
   const toast = useToast();
   const [message, setMessage] = useState(tenant.settings.welcomeMessage || '');
+  const [menuHeader, setMenuHeader] = useState(tenant.settings.menuHeader || '');
+  const [menuFooter, setMenuFooter] = useState(tenant.settings.menuFooter || '');
   const [buttons, setButtons] = useState<Button[]>(() =>
-    (tenant.settings.welcomeButtons || []).map((b, i) => ({ id: b.id || `btn_${i + 1}`, text: b.text }))
+    (tenant.settings.welcomeButtons || []).map((b, i) => ({ ...b, id: b.id || `btn_${i + 1}`, text: b.text }))
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     setMessage(tenant.settings.welcomeMessage || '');
+    setMenuHeader(tenant.settings.menuHeader || '');
+    setMenuFooter(tenant.settings.menuFooter || '');
     setButtons(
-      (tenant.settings.welcomeButtons || []).map((b, i) => ({ id: b.id || `btn_${i + 1}`, text: b.text }))
+      (tenant.settings.welcomeButtons || []).map((b, i) => ({ ...b, id: b.id || `btn_${i + 1}`, text: b.text }))
     );
-  }, [tenant.id, tenant.settings.welcomeMessage, tenant.settings.welcomeButtons]);
+  }, [
+    tenant.id,
+    tenant.settings.welcomeMessage,
+    tenant.settings.menuHeader,
+    tenant.settings.menuFooter,
+    tenant.settings.welcomeButtons,
+  ]);
 
   async function save() {
     setSaving(true);
@@ -771,8 +787,15 @@ function WelcomeSection({
         method: 'PUT',
         json: {
           welcomeMessage: message.trim() || null,
+          menuHeader: menuHeader.trim() || null,
+          menuFooter: menuFooter.trim() || null,
           welcomeButtons: buttons
-            .map((b) => ({ id: b.id, text: b.text.trim() }))
+            .map((b, i) => ({
+              id: b.id || `btn_${i + 1}`,
+              text: b.text.trim().slice(0, 40),
+              ...(b.icon?.trim() ? { icon: b.icon.trim().slice(0, 8) } : {}),
+              ...(b.url?.trim() ? { url: b.url.trim() } : {}),
+            }))
             .filter((b) => b.text.length > 0),
         },
       });
@@ -789,7 +812,7 @@ function WelcomeSection({
     <Card className="max-w-3xl">
       <h2 className="font-display text-2xl text-ink">Welcome menu</h2>
       <p className="mt-1 text-sm text-muted">
-        Shown to first-time customers and available to the AI as quick reply options. Up to 3 buttons.
+        Shown to first-time customers and available to the AI as menu options. Add up to 12 options and decorate each with an optional icon and website link. Up to 3 plain options become tappable WhatsApp buttons on supported engines; larger menus or options with links fall back to a poll or numbered text menu with clickable links.
       </p>
       {error && (
         <Alert tone="error" className="mt-5">
@@ -809,7 +832,31 @@ function WelcomeSection({
             maxLength={1000}
           />
         </Field>
-        <WelcomeButtonsEditor value={buttons} onChange={setButtons} />
+        <Field
+          label="Menu heading (optional)"
+          hint="Used above the numbered menu when buttons or polls are unavailable, or when options include links."
+        >
+          <Input
+            value={menuHeader}
+            onChange={(e) => setMenuHeader(e.target.value)}
+            maxLength={200}
+            placeholder="Choose what you need:"
+          />
+        </Field>
+        <Field label="Menu footer (optional)" hint="Shown below the numbered menu.">
+          <Input
+            value={menuFooter}
+            onChange={(e) => setMenuFooter(e.target.value)}
+            maxLength={300}
+            placeholder="Reply with a number or tap an option."
+          />
+        </Field>
+        <Field
+          label="Menu options"
+          hint="Icon and link are optional. Links must be valid http(s) URLs or domains like example.co.za."
+        >
+          <WelcomeButtonsEditor value={buttons} onChange={setButtons} />
+        </Field>
       </div>
       <div className="mt-6">
         <UiButton variant="whatsapp" loading={saving} icon={<Save className="h-4 w-4" />} onClick={save}>
@@ -895,7 +942,13 @@ function TemplatesSection({
       ) : (
         <div className="grid gap-4 sm:grid-cols-2">
           {templates.map((template) => (
-            <Card key={template.key} padding="md" className="flex flex-col">
+            <Card key={template.key} padding="md" className="flex flex-col overflow-hidden">
+              <img
+                src={`/demo/${template.key}.jpg`}
+                alt={`${template.name} sample`}
+                loading="lazy"
+                className="-m-6 mb-4 h-36 w-[calc(100%+3rem)] max-w-none object-cover"
+              />
               <div className="flex items-start justify-between gap-3">
                 <h3 className="font-display text-xl text-ink">{template.name}</h3>
                 <Badge>{template.knowledgeCount} entries</Badge>
