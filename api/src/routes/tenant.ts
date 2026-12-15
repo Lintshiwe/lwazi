@@ -8,6 +8,8 @@ import { HttpError } from '../lib/http';
 import { AI_MODELS } from '../services/ai';
 import { normalizeButtons, normalizeUrl } from '../services/menu';
 import { seedDemoMedia } from '../services/demo-media';
+import { normalizePhoneInput } from '../services/wa-extras';
+import { getOwnerRelayConfig, updateOwnerRelayConfig } from '../services/owner-relay-store';
 import { publicTenant } from '../types';
 import { config } from '../config';
 
@@ -34,6 +36,8 @@ const updateSettingsSchema = z.object({
   handoffEnabled: z.boolean().optional(),
   groupsEnabled: z.boolean().optional(),
   labelsEnabled: z.boolean().optional(),
+  ownerWhatsApp: z.string().trim().max(40).nullable().optional(),
+  ownerRelayEnabled: z.boolean().optional(),
   nvidiaApiKey: z.string().trim().min(8).max(200).optional(),
   clearNvidiaKey: z.boolean().optional(),
   nvidiaModel: z.string().trim().min(1).max(120).optional(),
@@ -117,6 +121,34 @@ export async function tenantRoutes(app: FastifyInstance): Promise<void> {
   app.put('/tenant/settings', { preHandler: app.authenticate }, async (request) => {
     const input = updateSettingsSchema.parse(request.body || {});
     const { tenant, settings } = await requireTenant(request);
+
+    // Validate the private owner/customer-care number before writing other settings.
+    if (input.ownerWhatsApp !== undefined || input.ownerRelayEnabled !== undefined) {
+      const current = getOwnerRelayConfig(tenant.id);
+      let nextPhone = current.ownerWhatsApp;
+      let nextEnabled = current.enabled;
+      if (input.ownerWhatsApp !== undefined) {
+        if (!input.ownerWhatsApp) {
+          nextPhone = null;
+          nextEnabled = false;
+        } else {
+          const digits = normalizePhoneInput(input.ownerWhatsApp);
+          if (!digits) {
+            throw new HttpError(400, 'Enter a valid customer care WhatsApp number with country code, e.g. +27 82 123 4567');
+          }
+          // South African local numbers starting with 0 are stored in international form.
+          nextPhone = digits.length === 10 && digits.startsWith('0') ? `27${digits.slice(1)}` : digits;
+          if (input.ownerRelayEnabled === undefined) nextEnabled = true;
+        }
+      }
+      if (input.ownerRelayEnabled !== undefined) {
+        if (input.ownerRelayEnabled && !nextPhone) {
+          throw new HttpError(400, 'Add a customer care WhatsApp number before enabling WhatsApp requests');
+        }
+        nextEnabled = input.ownerRelayEnabled;
+      }
+      updateOwnerRelayConfig(tenant.id, { ownerWhatsApp: nextPhone, enabled: nextEnabled });
+    }
 
     const data: Record<string, unknown> = {};
     if (input.aiEnabled !== undefined) data.aiEnabled = input.aiEnabled;

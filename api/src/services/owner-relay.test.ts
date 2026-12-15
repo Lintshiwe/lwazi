@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatOwnerCareRequest,
+  formatOwnerPendingReason,
   formatOwnerWaitingReason,
   isOwnerRequest,
   ownerChatStatus,
+  parseOwnerCareCommand,
+  parseOwnerPendingReason,
   parseOwnerWaitingReason,
   OWNER_ACTIVE,
 } from './owner-relay';
@@ -15,6 +19,8 @@ describe('owner relay helpers', () => {
     expect(isOwnerRequest('owner')).toBe(true);
     expect(isOwnerRequest('Talk to a Human')).toBe(true);
     expect(isOwnerRequest('Can I get a real person')).toBe(true);
+    expect(isOwnerRequest('I want customer care')).toBe(true);
+    expect(isOwnerRequest('customer care')).toBe(true);
   });
 
   it('ignores normal product and service questions', () => {
@@ -37,8 +43,38 @@ describe('owner relay helpers', () => {
 
   it('reports owner chat status', () => {
     expect(ownerChatStatus(OWNER_ACTIVE)).toBe('active');
+    expect(ownerChatStatus(formatOwnerPendingReason(41))).toBe('pending');
     expect(ownerChatStatus(formatOwnerWaitingReason(42))).toBe('waiting');
     expect(ownerChatStatus('Customer asked for refund')).toBe('none');
     expect(ownerChatStatus(null)).toBe('none');
+  });
+
+  it('parses owner/customer-care WhatsApp commands', () => {
+    expect(parseOwnerCareCommand('ACCEPT')).toBe('accept');
+    expect(parseOwnerCareCommand('accept please')).toBe('accept');
+    expect(parseOwnerCareCommand('START')).toBe('accept');
+    expect(parseOwnerCareCommand('DECLINE')).toBe('decline');
+    expect(parseOwnerCareCommand('skip')).toBe('decline');
+    expect(parseOwnerCareCommand('END')).toBe('end');
+    expect(parseOwnerCareCommand('done')).toBe('end');
+    expect(parseOwnerCareCommand('Hello, I can help with that')).toBe('none');
+    expect(parseOwnerCareCommand('')).toBe('none');
+  });
+
+  it('formats pending reasons and customer-care request messages', () => {
+    const reason = formatOwnerPendingReason(1797328353943);
+    expect(reason).toBe('owner_pending:1797328353943');
+    expect(parseOwnerPendingReason(reason)).toBe(1797328353943);
+    expect(parseOwnerPendingReason('owner_waiting:123')).toBeNull();
+    const msg = formatOwnerCareRequest({
+      businessName: 'Born2BBeautiful',
+      clientLabel: 'Thabo',
+      clientNumber: '27821234567',
+      preview: 'Can I talk to the owner?',
+    });
+    expect(msg).toContain('New chat session opened for Born2BBeautiful');
+    expect(msg).toContain('Thabo (27821234567)');
+    expect(msg).toContain('Reply ACCEPT');
+    expect(msg).toContain('DECLINE');
   });
 });

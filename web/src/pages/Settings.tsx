@@ -306,6 +306,41 @@ function WhatsAppSection({
 
   const groupsEnabled = Boolean(tenant.settings.groupsEnabled);
   const labelsEnabled = tenant.settings.labelsEnabled !== false;
+  const [ownerWhatsApp, setOwnerWhatsApp] = useState(tenant.settings.ownerWhatsApp || '');
+  const [ownerRelayEnabled, setOwnerRelayEnabled] = useState(Boolean(tenant.settings.ownerRelayEnabled));
+  const [savingOwnerRelay, setSavingOwnerRelay] = useState(false);
+
+  useEffect(() => {
+    setOwnerWhatsApp(tenant.settings.ownerWhatsApp || '');
+    setOwnerRelayEnabled(Boolean(tenant.settings.ownerRelayEnabled));
+  }, [tenant.settings.ownerWhatsApp, tenant.settings.ownerRelayEnabled]);
+
+  async function saveOwnerRelay() {
+    if (savingOwnerRelay) return;
+    setSavingOwnerRelay(true);
+    try {
+      const res = await api<{ tenant: Tenant }>('/tenant/settings', {
+        method: 'PUT',
+        json: {
+          ownerWhatsApp: ownerWhatsApp.trim() || null,
+          ownerRelayEnabled,
+        },
+      });
+      onTenant(res.tenant);
+      toast(
+        res.tenant.settings.ownerRelayEnabled
+          ? 'Customer care WhatsApp requests enabled'
+          : res.tenant.settings.ownerWhatsApp
+            ? 'Customer care WhatsApp requests paused'
+            : 'Customer care WhatsApp number cleared',
+        'success'
+      );
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setSavingOwnerRelay(false);
+    }
+  }
 
   async function updateSetting(key: 'groupsEnabled' | 'labelsEnabled', value: boolean) {
     setSavingToggle(key);
@@ -426,6 +461,62 @@ function WhatsAppSection({
           </div>
         </Card>
       </div>
+
+      <Card>
+        <h2 className="font-display text-2xl text-ink">Customer care WhatsApp relay</h2>
+        <p className="mt-1 text-sm text-muted">
+          When a client asks for the owner or customer care, Lwazi opens a private session request and sends
+          it to this WhatsApp number from your connected business number. Reply ACCEPT on WhatsApp to start
+          chatting with the client through the bot WhatsApp chat, or DECLINE to skip. Clients never see this
+          number and the AI cannot access it.
+        </p>
+        <div className="mt-5 grid gap-4">
+          <div className="rounded-2xl bg-paper p-4">
+            <Toggle
+              checked={ownerRelayEnabled}
+              disabled={savingOwnerRelay}
+              onChange={(value) => setOwnerRelayEnabled(value)}
+              label="Send owner chat requests to WhatsApp"
+              description="Queue customers automatically and request acceptance on WhatsApp. Off means owner chats stay in the dashboard only."
+            />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
+            <Field
+              label="Owner / customer care WhatsApp number"
+              hint="Private, include country code. Example: 072 123 4567 or +27 82 123 4567."
+            >
+              <Input
+                value={ownerWhatsApp}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setOwnerWhatsApp(value);
+                  if (value.trim() && !tenant.settings.ownerWhatsApp) setOwnerRelayEnabled(true);
+                  if (!value.trim()) setOwnerRelayEnabled(false);
+                }}
+                placeholder="072 123 4567"
+                maxLength={40}
+                disabled={savingOwnerRelay}
+              />
+            </Field>
+            <UiButton
+              variant="primary"
+              loading={savingOwnerRelay}
+              icon={<Save className="h-4 w-4" />}
+              onClick={() => void saveOwnerRelay()}
+            >
+              Save relay number
+            </UiButton>
+          </div>
+        </div>
+        <div className="mt-4 rounded-2xl bg-paper p-4 text-xs leading-relaxed text-muted">
+          <span className="font-semibold text-ink">How the WhatsApp session works:</span> 1. A client asks
+          for the owner or customer care. 2. The bot sends a "New chat session opened" request to your
+          WhatsApp number. 3. Reply ACCEPT to connect. 4. Messages you type in that WhatsApp chat are
+          relayed to the client from the business number. 5. Reply END to finish; the next queued client
+          is then offered to you. If another client asks while you are busy, they wait in the queue and
+          are told their position.
+        </div>
+      </Card>
 
       <Card>
         <h2 className="font-display text-2xl text-ink">Groups & lead labels</h2>

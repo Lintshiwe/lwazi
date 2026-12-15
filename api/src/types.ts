@@ -1,6 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Tenant, TenantSettings } from '@prisma/client';
 import { normalizeButtons, type MenuButton } from './services/menu';
+import { getOwnerRelayConfig } from './services/owner-relay-store';
 
 export interface JwtPayload {
   tenantId: string;
@@ -44,9 +45,12 @@ export interface PublicSettings {
   handoffEnabled: boolean;
   groupsEnabled: boolean;
   labelsEnabled: boolean;
+  ownerWhatsApp: string | null;
+  ownerRelayEnabled: boolean;
 }
 
 export function publicSettings(settings: TenantSettings): PublicSettings {
+  const ownerRelay = getOwnerRelayConfig(settings.tenantId);
   return {
     wahaSession: settings.wahaSession,
     wahaStatus: settings.wahaStatus,
@@ -62,6 +66,8 @@ export function publicSettings(settings: TenantSettings): PublicSettings {
     handoffEnabled: settings.handoffEnabled,
     groupsEnabled: settings.groupsEnabled,
     labelsEnabled: settings.labelsEnabled,
+    ownerWhatsApp: ownerRelay.ownerWhatsApp,
+    ownerRelayEnabled: ownerRelay.enabled,
   };
 }
 

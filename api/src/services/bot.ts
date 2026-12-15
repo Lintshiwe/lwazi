@@ -7,16 +7,31 @@ import { syncLeadLabel } from './labels';
 import { resolveMenuSelection, type MenuButton } from './menu';
 import {
   OWNER_ACTIVE,
+  OWNER_PENDING_PREFIX,
   OWNER_WAITING_PREFIX,
+  formatOwnerCareRequest,
+  formatOwnerPendingReason,
   formatOwnerWaitingReason,
   isOwnerRequest,
+  ownerAcceptedClientMessage,
   ownerActivatedMessage,
   ownerChatStatus,
   ownerConnectedMessage,
+  ownerDeclinedConfirmation,
+  ownerDeclinedMessage,
+  ownerDeclinedWithNextConfirmation,
+  ownerEndedConfirmation,
   ownerEndedMessage,
+  ownerEndedWithNextConfirmation,
+  ownerNoActiveSessionMessage,
+  ownerPendingInstructionMessage,
+  ownerPendingMessage,
   ownerQueueRemovedMessage,
+  ownerStartedConfirmation,
   ownerWaitingMessage,
+  parseOwnerCareCommand,
 } from './owner-relay';
+import { getOwnerRelayConfig, type OwnerRelayConfig } from './owner-relay-store';
 import { waha, type WahaSession } from './waha';
 import { mapImportedType, normalizeAck, previewForType } from './wa-extras';
 
@@ -308,6 +323,40 @@ async function runAiTurn(params: {
   }
 }
 
+function digitsOnly(value: string | null | undefined): string {
+  return String(value || '').replace(/\D/g, '');
+}
+
+function ownerCareChatId(ownerPhone: string): string {
+  return `${digitsOnly(ownerPhone)}@c.us`;
+}
+
+function clientLabel(conversation: Conversation): string {
+  if (conversation.contactName) return conversation.contactName;
+  if (conversation.contactNumber) return conversation.contactNumber;
+  return 'WhatsApp customer';
+}
+
+function isOwnerCareSender(ownerPhone: string | null, chatId: string): boolean {
+  if (!ownerPhone) return false;
+  const digits = digitsOnly(phoneFromChatId(chatId));
+  return Boolean(digits && digits === digitsOnly(ownerPhone));
+}
+
+async function sendOwnerCareRaw(session: string, chatId: string, text: string): Promise<boolean> {
+  try {
+    await waha.sendText(session, chatId, text);
+    return true;
+  } catch (err) {
+    console.warn(`[owner-relay] WhatsApp message to customer care failed: ${(err as Error).message}`);
+    return false;
+  }
+}
+
+async function sendOwnerCareByPhone(session: string, ownerPhone: string, text: string): Promise<boolean> {
+  return sendOwnerCareRaw(session, ownerCareChatId(ownerPhone), text);
+}
+
 async function sendOwnerNotice(
   tenantId: string,
   conversationId: string,
@@ -341,11 +390,50 @@ async function sendOwnerNotice(
   }
 }
 
+async function offerOwnerCareRequest(
+  tenant: Tenant,
+  settings: TenantSettings,
+  conversation: Conversation,
+  relay: OwnerRelayConfig
+): Promise<void> {
+  if (!relay.enabled || !relay.ownerWhatsApp) return;
+  await sendOwnerCareByPhone(
+    settings.wahaSession,
+    relay.ownerWhatsApp,
+    formatOwnerCareRequest({
+      businessName: tenant.businessName,
+      clientLabel: clientLabel(conversation),
+      clientNumber: conversation.contactNumber,
+      preview: conversation.lastMessagePreview,
+    })
+  );
+}
+
 /**
  * Put a customer into the owner relay queue. Only one customer per tenant is
  * connected to the owner at a time; extra requests wait in FIFO order.
+ * When a private customer-care WhatsApp number is enabled, the front customer
+ * is offered to that number first and waits for an ACCEPT reply.
  */
-export async function handleOwnerChatRequest(params: {
+const ownerRelayLocks = new Map<string, Promise<unknown>>();
+
+function withOwnerRelayLock<T>(tenantId: string, task: () => Promise<T>): Promise<T> {
+  const previous = ownerRelayLocks.get(tenantId) || Promise.resolve();
+  const run = previous.catch(() => undefined).then(task);
+  ownerRelayLocks.set(tenantId, run);
+  return run;
+}
+
+export function handleOwnerChatRequest(params: {
+  tenant: Tenant;
+  settings: TenantSettings;
+  conversation: Conversation;
+  chatId: string;
+}): Promise<Conversation> {
+  return withOwnerRelayLock(params.tenant.id, () => handleOwnerChatRequestCore(params));
+}
+
+async function handleOwnerChatRequestCore(params: {
   tenant: Tenant;
   settings: TenantSettings;
   conversation: Conversation;
@@ -353,8 +441,9 @@ export async function handleOwnerChatRequest(params: {
 }): Promise<Conversation> {
   const { tenant, settings, conversation, chatId } = params;
   const currentStatus = ownerChatStatus(conversation.handoffReason);
-  if (currentStatus === 'active') return conversation;
+  if (currentStatus === 'active' || currentStatus === 'pending') return conversation;
 
+  const relay = getOwnerRelayConfig(tenant.id);
   const active = await db.conversation.findFirst({
     where: {
       tenantId: tenant.id,
@@ -363,8 +452,37 @@ export async function handleOwnerChatRequest(params: {
       handoffReason: OWNER_ACTIVE,
     },
   });
+  const pending = await db.conversation.findFirst({
+    where: {
+      tenantId: tenant.id,
+      id: { not: conversation.id },
+      handoff: true,
+      handoffReason: { startsWith: OWNER_PENDING_PREFIX },
+    },
+  });
 
-  if (!active) {
+  if (!active && !pending) {
+    if (relay.enabled && relay.ownerWhatsApp) {
+      const updated = await db.conversation.update({
+        where: { id: conversation.id },
+        data: {
+          handoff: true,
+          handoffReason: formatOwnerPendingReason(),
+          aiPaused: true,
+          pendingMenu: null,
+        },
+      });
+      await sendOwnerNotice(
+        tenant.id,
+        updated.id,
+        chatId,
+        settings.wahaSession,
+        ownerPendingMessage()
+      );
+      await offerOwnerCareRequest(tenant, settings, updated, relay);
+      return updated;
+    }
+
     const updated = await db.conversation.update({
       where: { id: conversation.id },
       data: {
@@ -398,7 +516,7 @@ export async function handleOwnerChatRequest(params: {
       pendingMenu: null,
     },
   });
-  const position = await db.conversation.count({
+  const waitingAhead = await db.conversation.count({
     where: {
       tenantId: tenant.id,
       handoff: true,
@@ -410,7 +528,7 @@ export async function handleOwnerChatRequest(params: {
     updated.id,
     chatId,
     settings.wahaSession,
-    ownerWaitingMessage(Math.max(1, position), tenant.businessName)
+    ownerWaitingMessage(Math.max(1, waitingAhead + (pending ? 1 : 0)), tenant.businessName)
   );
   return updated;
 }
@@ -422,9 +540,9 @@ export interface EndOwnerChatResult {
 }
 
 /**
- * End or remove a customer from the owner chat. If the current customer was
- * active, the next waiting customer is activated and notified automatically.
- * AI replies resume for the customer whose owner session ended.
+ * End or remove a customer from the owner chat. If an active or pending slot is
+ * freed, the next waiting customer is offered/activated automatically. AI replies
+ * resume for the customer whose owner session ended.
  */
 export async function endOwnerChat(
   tenantId: string,
@@ -447,16 +565,16 @@ export async function endOwnerChat(
 
   let nextConversation: Conversation | null = null;
   if (status !== 'none' && settings) {
-    await sendOwnerNotice(
-      tenantId,
-      updated.id,
-      updated.chatId,
-      settings.wahaSession,
-      status === 'waiting' ? ownerQueueRemovedMessage() : ownerEndedMessage()
-    );
+    const message =
+      status === 'waiting'
+        ? ownerQueueRemovedMessage()
+        : status === 'pending'
+          ? ownerDeclinedMessage()
+          : ownerEndedMessage();
+    await sendOwnerNotice(tenantId, updated.id, updated.chatId, settings.wahaSession, message);
   }
 
-  if (status === 'active') {
+  if ((status === 'active' || status === 'pending') && settings) {
     const next = await db.conversation.findFirst({
       where: {
         tenantId,
@@ -467,17 +585,37 @@ export async function endOwnerChat(
       orderBy: { handoffReason: 'asc' },
     });
     if (next) {
-      nextConversation = await db.conversation.update({
-        where: { id: next.id },
-        data: {
-          handoff: true,
-          handoffReason: OWNER_ACTIVE,
-          aiPaused: true,
-          unread: { increment: 1 },
-          pendingMenu: null,
-        },
-      });
-      if (settings) {
+      const relay = getOwnerRelayConfig(tenantId);
+      if (relay.enabled && relay.ownerWhatsApp) {
+        nextConversation = await db.conversation.update({
+          where: { id: next.id },
+          data: {
+            handoff: true,
+            handoffReason: formatOwnerPendingReason(),
+            aiPaused: true,
+            unread: { increment: 1 },
+            pendingMenu: null,
+          },
+        });
+        await sendOwnerNotice(
+          tenantId,
+          nextConversation.id,
+          nextConversation.chatId,
+          settings.wahaSession,
+          ownerPendingMessage()
+        );
+        await offerOwnerCareRequest(tenant!, settings, nextConversation, relay);
+      } else {
+        nextConversation = await db.conversation.update({
+          where: { id: next.id },
+          data: {
+            handoff: true,
+            handoffReason: OWNER_ACTIVE,
+            aiPaused: true,
+            unread: { increment: 1 },
+            pendingMenu: null,
+          },
+        });
         await sendOwnerNotice(
           tenantId,
           nextConversation.id,
@@ -499,6 +637,160 @@ export async function endOwnerChat(
   return { conversation: updated, nextConversation, queueLength };
 }
 
+/**
+ * Handle inbound WhatsApp messages from the configured owner/customer-care number:
+ * ACCEPT / DECLINE session requests, END an active chat, or relay text replies to
+ * the active client. The client never sees the owner's private number.
+ */
+function handleOwnerCareInbound(params: {
+  tenant: Tenant;
+  settings: TenantSettings;
+  chatId: string;
+  body: string;
+  hasMedia: boolean;
+}): Promise<void> {
+  return withOwnerRelayLock(params.tenant.id, () => handleOwnerCareInboundCore(params));
+}
+
+async function handleOwnerCareInboundCore(params: {
+  tenant: Tenant;
+  settings: TenantSettings;
+  chatId: string;
+  body: string;
+  hasMedia: boolean;
+}): Promise<void> {
+  const { tenant, settings, chatId } = params;
+  const session = settings.wahaSession;
+  const body = (params.body || '').trim();
+
+  if (!body) {
+    if (params.hasMedia) {
+      await sendOwnerCareRaw(
+        session,
+        chatId,
+        'Please send text replies here. For photos, voice notes or documents, open the Lwazi dashboard Inbox for this client.'
+      );
+    }
+    return;
+  }
+
+  const pending = await db.conversation.findFirst({
+    where: {
+      tenantId: tenant.id,
+      handoff: true,
+      handoffReason: { startsWith: OWNER_PENDING_PREFIX },
+    },
+    orderBy: { handoffReason: 'asc' },
+  });
+  const active = await db.conversation.findFirst({
+    where: { tenantId: tenant.id, handoff: true, handoffReason: OWNER_ACTIVE },
+  });
+  const command = parseOwnerCareCommand(body);
+
+  if (command === 'accept') {
+    if (!pending) {
+      await sendOwnerCareRaw(
+        session,
+        chatId,
+        active
+          ? 'A session is already active. Type your reply here, or reply END to finish it.'
+          : ownerNoActiveSessionMessage()
+      );
+      return;
+    }
+    const started = await db.conversation.update({
+      where: { id: pending.id },
+      data: { handoff: true, handoffReason: OWNER_ACTIVE, aiPaused: true, pendingMenu: null },
+    });
+    await sendOwnerNotice(
+      tenant.id,
+      started.id,
+      started.chatId,
+      session,
+      ownerAcceptedClientMessage(tenant.businessName)
+    );
+    await sendOwnerCareRaw(session, chatId, ownerStartedConfirmation(clientLabel(started)));
+    return;
+  }
+
+  if (command === 'decline') {
+    if (!pending) {
+      await sendOwnerCareRaw(
+        session,
+        chatId,
+        active
+          ? 'There is no pending request to decline. A session is already active. Type your reply here, or reply END to finish it.'
+          : 'There is no pending client request right now.'
+      );
+      return;
+    }
+    const res = await endOwnerChat(tenant.id, pending.id);
+    await sendOwnerCareRaw(
+      session,
+      chatId,
+      res?.nextConversation ? ownerDeclinedWithNextConfirmation() : ownerDeclinedConfirmation()
+    );
+    return;
+  }
+
+  if (command === 'end') {
+    if (!active) {
+      await sendOwnerCareRaw(
+        session,
+        chatId,
+        pending ? ownerPendingInstructionMessage() : ownerNoActiveSessionMessage()
+      );
+      return;
+    }
+    const res = await endOwnerChat(tenant.id, active.id);
+    await sendOwnerCareRaw(
+      session,
+      chatId,
+      res?.nextConversation ? ownerEndedWithNextConfirmation() : ownerEndedConfirmation()
+    );
+    return;
+  }
+
+  if (active) {
+    try {
+      await sendOutbound({
+        tenantId: tenant.id,
+        conversationId: active.id,
+        chatId: active.chatId,
+        session,
+        content: { text: body },
+        humanize: true,
+      });
+    } catch (err) {
+      console.error(`[owner-relay] Owner reply failed: ${(err as Error).message}`);
+      await db.message
+        .create({
+          data: {
+            tenantId: tenant.id,
+            conversationId: active.id,
+            direction: 'out',
+            type: 'system',
+            body: `Reply could not be delivered: ${(err as Error).message}`.slice(0, 240),
+            meta: JSON.stringify({ error: true, ownerRelay: true }),
+          },
+        })
+        .catch(() => undefined);
+      await sendOwnerCareRaw(
+        session,
+        chatId,
+        'Your message could not be delivered to the client. Please try again or use the dashboard Inbox.'
+      );
+    }
+    return;
+  }
+
+  if (pending) {
+    await sendOwnerCareRaw(session, chatId, ownerPendingInstructionMessage());
+    return;
+  }
+  await sendOwnerCareRaw(session, chatId, ownerNoActiveSessionMessage());
+}
+
 /** Handle a WAHA `message` webhook (inbound customer message). */
 export async function handleInboundMessage(sessionName: string, payload: any): Promise<void> {
   if (!payload) return;
@@ -511,6 +803,22 @@ export async function handleInboundMessage(sessionName: string, payload: any): P
   const chatId = extractChatId(payload);
   if (!chatId || !chatIsSupported(chatId, settings.groupsEnabled)) return;
   const isGroup = chatId.endsWith('@g.us');
+
+  const ownerRelayConfig = getOwnerRelayConfig(tenant.id);
+  if (
+    !isGroup &&
+    ownerRelayConfig.enabled &&
+    isOwnerCareSender(ownerRelayConfig.ownerWhatsApp, chatId)
+  ) {
+    await handleOwnerCareInbound({
+      tenant,
+      settings,
+      chatId,
+      body: extractInboundBody(payload),
+      hasMedia: Boolean(payload.hasMedia),
+    });
+    return;
+  }
 
   const wahaMessageId = extractWahaMessageId(payload);
   if (wahaMessageId) {
@@ -582,6 +890,19 @@ export async function handleInboundMessage(sessionName: string, payload: any): P
       unread: { increment: 1 },
     },
   });
+
+  const currentOwnerStatus = ownerChatStatus(updated.handoffReason);
+  if (!isGroup && currentOwnerStatus === 'active') {
+    const relay = getOwnerRelayConfig(tenant.id);
+    if (relay.enabled && relay.ownerWhatsApp) {
+      const label = clientLabel(updated);
+      const forwarded = body
+        ? `Client (${label}): ${body}`
+        : `Client (${label}) sent a ${inboundType} message. Open the Lwazi Inbox to view it and reply, or ask them to type a message.`;
+      await sendOwnerCareByPhone(settings.wahaSession, relay.ownerWhatsApp, forwarded);
+    }
+    return;
+  }
 
   const selected = resolveMenuSelection(body, updated.pendingMenu);
   const isManualPause =

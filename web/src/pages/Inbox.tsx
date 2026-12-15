@@ -73,8 +73,9 @@ function contactLabel(conversation: Conversation): string {
   return conversation.chatId;
 }
 
-function ownerChatStatus(reason: string | null | undefined): 'none' | 'active' | 'waiting' {
+function ownerChatStatus(reason: string | null | undefined): 'none' | 'active' | 'waiting' | 'pending' {
   if (reason === 'owner_active') return 'active';
+  if (reason && reason.startsWith('owner_pending:')) return 'pending';
   if (reason && reason.startsWith('owner_waiting:')) return 'waiting';
   return 'none';
 }
@@ -516,6 +517,8 @@ export function InboxPage() {
         toast('Owner chat ended. The next customer in the queue is now connected.');
       } else if (status === 'waiting') {
         toast('Removed from the owner queue. AI resumed for this chat.');
+      } else if (status === 'pending') {
+        toast('Session request cancelled. AI resumed for this chat.');
       } else {
         toast('Owner chat ended. AI resumed for this chat.');
       }
@@ -777,6 +780,10 @@ export function InboxPage() {
                           <span title="Owner chat active" className="text-[#b25a3d]">
                             <UserRound size={13} />
                           </span>
+                        ) : ownerChatStatus(conversation.handoffReason) === 'pending' ? (
+                          <span title="Waiting for customer care to accept" className="text-[#b7791f]">
+                            <Clock size={13} />
+                          </span>
                         ) : ownerChatStatus(conversation.handoffReason) === 'waiting' ? (
                           <span title="Waiting in owner queue" className="text-[#b7791f]">
                             <Clock size={13} />
@@ -875,6 +882,8 @@ export function InboxPage() {
                     )}
                     {ownerChatStatus(detail.conversation.handoffReason) === 'active' ? (
                       <Badge tone="green">Owner chat active</Badge>
+                    ) : ownerChatStatus(detail.conversation.handoffReason) === 'pending' ? (
+                      <Badge tone="amber">Request sent to customer care</Badge>
                     ) : ownerChatStatus(detail.conversation.handoffReason) === 'waiting' ? (
                       <Badge tone="amber">In owner queue</Badge>
                     ) : (
@@ -907,7 +916,9 @@ export function InboxPage() {
                       <span className="hidden sm:inline">
                         {ownerChatStatus(detail.conversation.handoffReason) === 'waiting'
                           ? 'Remove from queue'
-                          : 'End owner chat'}
+                          : ownerChatStatus(detail.conversation.handoffReason) === 'pending'
+                            ? 'Cancel request'
+                            : 'End owner chat'}
                       </span>
                     </Button>
                   ) : (
@@ -949,6 +960,12 @@ export function InboxPage() {
                       <strong>Owner chat active.</strong> Replies you send here go straight to the customer
                       without sharing your number. Press <strong>End owner chat</strong> when done to bring
                       in the next customer in the queue.
+                    </>
+                  ) : ownerChatStatus(detail.conversation.handoffReason) === 'pending' ? (
+                    <>
+                      <strong>Session request sent to customer care.</strong> The owner received a WhatsApp
+                      request on their private number. It becomes active when they reply ACCEPT; you can
+                      reply manually here or cancel the request.
                     </>
                   ) : ownerChatStatus(detail.conversation.handoffReason) === 'waiting' ? (
                     <>

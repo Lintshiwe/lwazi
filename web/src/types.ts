@@ -26,6 +26,8 @@ export interface TenantSettings {
   handoffEnabled: boolean;
   groupsEnabled: boolean;
   labelsEnabled: boolean;
+  ownerWhatsApp: string | null;
+  ownerRelayEnabled: boolean;
 }
 
 export interface Tenant {

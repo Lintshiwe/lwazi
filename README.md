@@ -63,6 +63,14 @@ Licensed under the [MIT License](./LICENSE).
   requests wait in a FIFO queue, are told their queue position by the bot, and are activated
   automatically when the owner presses **End owner chat**. Ending a waiting chat removes it
   from the queue and resumes the AI. The AI never answers over an active owner chat.
+- **Customer care over WhatsApp**: the owner can save a private customer care WhatsApp
+  number in Settings. When a client asks for the owner, the bot opens a session request and
+  sends a WhatsApp message to that number ("New chat session opened for you") without revealing
+  it to the client. The owner replies `ACCEPT` to start chatting or `DECLINE` to skip. While
+  active, client messages are forwarded to the owner on WhatsApp and the owner's WhatsApp
+  replies are delivered to the client from the business number. Reply `END` to close the
+  session and automatically offer the next queued client to the owner. The dashboard Inbox
+  still shows the same conversation and can be used for photos, voice notes and documents.
 - **Human handoff**: frustration, complaints, or questions outside the knowledge base trigger
   a "Talk to Owner" button, pause the AI for that chat and flag it in the inbox.
 - **Live inbox**: real-time conversations per tenant, manual replies with text, photo, video,
@@ -422,9 +430,11 @@ and run `./setup.sh`. The API + web + WAHA GOWS stack idles at roughly 350-550 M
   deduplication) and **New chat** (checks the phone number on WhatsApp first). Each chat has AI
   pause/resume, handoff flags, a group badge for business groups, and a **Save lead** action.
   Manual replies pause the AI for that chat automatically. When a customer is in the owner
-  relay queue, the header shows **Owner chat active** or **In owner queue** and offers
-  **End owner chat** (or **Remove from queue**); ending the active chat sends the next waiting
-  customer a "It is your turn" message automatically.
+  relay queue, the header shows **Owner chat active**, **Session request sent to customer care**
+  or **In owner queue** and offers **End owner chat**, **Cancel request** or **Remove from
+  queue**. In **Settings -> WhatsApp**, the owner can save the private **Owner / customer care
+  WhatsApp number** and toggle WhatsApp session requests. That number is stored separately
+  from the public business profile and is never given to the AI or clients.
 - **Knowledge**: searchable, editable entries (`faq`, `pricing`, `service`, `hours`, `policy`)
   with tags used by the AI.
 - **Media**: upload/copy URL/delete images, videos, voice notes and documents with captions and
@@ -463,7 +473,7 @@ All endpoints are prefixed with `/api`. Authenticated endpoints expect
 | `POST` | `/auth/logout` | Stateless acknowledgement. |
 | `GET` | `/tenant` | Tenant profile. |
 | `PUT` | `/tenant` | Update business profile (`businessName`, `ownerName`, `phone`, `website`, `timezone`, free-text `industry`), operating hours, onboarding flags. `website` accepts a full `http(s)://` URL or a bare domain and is normalised to `https://`. |
-| `PUT` | `/tenant/settings` | Update `aiEnabled`, `handoffEnabled`, `groupsEnabled`, `labelsEnabled`, `nvidiaApiKey`, `clearNvidiaKey`, `nvidiaModel`, `welcomeMessage`, `welcomeButtons` (up to 12 items: `{ id?, text, icon?, url? }` or plain strings), `menuHeader`, `menuFooter`. Menu links must be valid `http(s)` URLs or bare domains. |
+| `PUT` | `/tenant/settings` | Update `aiEnabled`, `handoffEnabled`, `groupsEnabled`, `labelsEnabled`, `nvidiaApiKey`, `clearNvidiaKey`, `nvidiaModel`, `welcomeMessage`, `welcomeButtons` (up to 12 items: `{ id?, text, icon?, url? }` or plain strings), `menuHeader`, `menuFooter`, `ownerWhatsApp` (private customer care number, local South African `0...` numbers are converted to `27...`), `ownerRelayEnabled`. Menu links must be valid `http(s)` URLs or bare domains. |
 | `GET` | `/ai/models` | Available models, default, platform-key availability and selected model. |
 | `GET` | `/templates` | Industry starter templates. |
 | `POST` | `/tenant/templates/:key/apply` | Apply optional starter knowledge + welcome menu (`salon`, `trades`, `takeaway`, `retail`). Demo media is seeded if the workspace has none yet. |
