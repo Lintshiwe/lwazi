@@ -34,10 +34,11 @@ Licensed under the [MIT License](./LICENSE).
   templates entirely and write your own knowledge, welcome message and menu.
 - **Flexible decorated menus**: the welcome and AI menus support up to 12 options, each with an
   optional decorative icon and an optional website or booking link. You can also set a menu
-  heading and footer. Up to three plain options can be sent as native WhatsApp quick-reply
-  buttons on supported engines; larger menus or menus with links automatically fall back to a
-  poll or a numbered text menu with clickable links. A website field in the business profile is
-  shared with the AI so it can hand out the right link.
+  heading and footer. Up to three options are sent as native WhatsApp quick-reply buttons on
+  supported engines, and 4-12 options are sent as a clickable WhatsApp poll (links are resolved
+  when the customer picks the option). A numbered text menu with full links is only used if
+  polling fails. A website field in the business profile is shared with the AI so it can hand
+  out the right link.
 - **Connect button starts the session**: clicking **Connect WhatsApp** in the dashboard or
   onboarding wizard creates/starts that tenant's WAHA session (`tenant_<id>`) and renders the
   live QR code with automatic refresh.
@@ -50,6 +51,13 @@ Licensed under the [MIT License](./LICENSE).
   (`message.ack`), contact/number validation before starting a chat, chat history import from
   WAHA, lead statuses mirrored to WhatsApp labels (`Lwazi: New`, `Lwazi: Contacted`,
   `Lwazi: Won`, `Lwazi: Lost`), and optional support for business WhatsApp groups.
+- **Multiple images in one reply**: when a customer asks for all photos, a catalogue or the
+  full range, the AI returns a list of matching media ids and Lwazi sends every image or video
+  as a separate WhatsApp message (with each asset's caption), followed by the text and
+  clickable follow-up options. Single-image requests still attach one media item.
+- **Tappable buttons more often**: the AI is prompted to include 2-3 short follow-up buttons on
+  almost every reply. Up to three become native WhatsApp quick-reply buttons on supporting
+  engines and 4-12 become a clickable poll, with a numbered menu as the final fallback.
 - **Humanised delivery (anti-ban)**: inbound-only replies with `sendSeen` → `startTyping` →
   random 1.2-2.5 s delay → send → `stopTyping`.
 - **RAG without a vector database**: the tenant's FAQs, pricing, services, hours and policies

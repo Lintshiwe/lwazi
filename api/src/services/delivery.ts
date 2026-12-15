@@ -17,6 +17,7 @@ export interface OutboundMedia {
 export interface OutboundContent {
   text?: string;
   media?: OutboundMedia | null;
+  mediaList?: OutboundMedia[] | null;
   buttons?: MenuButton[];
   menuHeader?: string | null;
   menuFooter?: string | null;
@@ -96,11 +97,10 @@ export async function deliverInteractive(
 ): Promise<InteractiveResult> {
   const buttons = normalizeButtons(buttonsInput);
   if (buttons.length === 0) throw new Error('No interactive options supplied');
-  const hasUrls = buttons.some((b) => Boolean(b.url));
   const header = decorations.header?.trim() || '';
   const footer = decorations.footer?.trim() || '';
 
-  if (buttons.length <= 3 && !hasUrls && supportsNativeButtons()) {
+  if (buttons.length <= 3 && supportsNativeButtons()) {
     try {
       const nativeButtons = buttons.map((b) => ({
         ...b,
@@ -117,10 +117,11 @@ export async function deliverInteractive(
     }
   }
 
-  if (!hasUrls) {
+  if (buttons.length <= 12) {
     try {
-      const pollTitle = (header || body.split('\n')[0] || 'Choose an option').slice(0, 120);
-      const options = buttons.map((b) => `${b.icon ? `${b.icon} ` : ''}${b.text}`);
+      const firstLine = body.split('\n').map((line) => line.trim()).find(Boolean) || 'Choose an option';
+      const pollTitle = (header || firstLine).slice(0, 120);
+      const options = buttons.map((b) => `${b.icon ? `${b.icon} ` : ''}${b.text}`.slice(0, 100));
       const response = await waha.sendPoll(session, chatId, pollTitle, options);
       return {
         kind: 'poll',
@@ -211,7 +212,8 @@ export async function sendOutbound(params: SendOutboundParams): Promise<Message[
   const replyTo = params.replyTo || null;
   const reply = replyMeta(replyTo, params.replyPreview);
 
-  if (!text && !media && buttons.length === 0) {
+  const mediaList = (params.content.mediaList || []).filter(Boolean);
+  if (!text && !media && mediaList.length === 0 && buttons.length === 0) {
     throw new Error('Nothing to send');
   }
 
@@ -223,6 +225,84 @@ export async function sendOutbound(params: SendOutboundParams): Promise<Message[
 
   const created: Message[] = [];
   try {
+    if (mediaList.length > 0) {
+      for (let index = 0; index < mediaList.length; index += 1) {
+        const item = mediaList[index];
+        const file = {
+          url: mediaAbsoluteUrl(item.url),
+          mimetype: item.mimetype,
+          filename: item.filename,
+        };
+        if (item.kind === 'audio') {
+          const response = await waha.sendVoice(session, chatId, file);
+          created.push(
+            await recordOutbound({
+              tenantId,
+              conversationId,
+              type: 'audio',
+              mediaUrl: item.url,
+              mediaId: item.mediaId,
+              wahaMessageId: extractWahaMessageId(response),
+              meta: { mimetype: item.mimetype, filename: item.filename, batchIndex: index },
+            })
+          );
+        } else {
+          const caption = item.caption || undefined;
+          const response =
+            item.kind === 'video'
+              ? await waha.sendVideo(session, chatId, file, caption, true)
+              : item.kind === 'document'
+                ? await waha.sendFile(session, chatId, file, caption)
+                : await waha.sendImage(session, chatId, file, caption);
+          created.push(
+            await recordOutbound({
+              tenantId,
+              conversationId,
+              type: item.kind,
+              body: caption,
+              mediaUrl: item.url,
+              mediaId: item.mediaId,
+              wahaMessageId: extractWahaMessageId(response),
+              meta: { mimetype: item.mimetype, filename: item.filename, batchIndex: index },
+            })
+          );
+        }
+        if (index < mediaList.length - 1) await sleep(350);
+      }
+
+      if (buttons.length > 0) {
+        const followUp = text || 'Choose an option below.';
+        const interactive = await deliverInteractive(session, chatId, followUp, buttons, null, {
+          header: params.content.menuHeader,
+          footer: params.content.menuFooter,
+        });
+        await setPendingMenu(conversationId, buttons);
+        created.push(
+          await recordOutbound({
+            tenantId,
+            conversationId,
+            type: interactive.kind === 'buttons' ? 'buttons' : 'menu',
+            body: followUp,
+            wahaMessageId: extractWahaMessageId(interactive.response),
+            meta: { ...interactive.meta, followUpAfterMedia: true, mediaBatch: mediaList.length },
+          })
+        );
+      } else if (text) {
+        const followUp = await waha.sendText(session, chatId, text, replyTo || undefined);
+        created.push(
+          await recordOutbound({
+            tenantId,
+            conversationId,
+            type: 'text',
+            body: text,
+            wahaMessageId: extractWahaMessageId(followUp),
+            meta: { ...reply, followUpAfterMedia: true },
+          })
+        );
+      }
+      return created;
+    }
+
     if (media) {
       const file = {
         url: mediaAbsoluteUrl(media.url),

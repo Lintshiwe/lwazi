@@ -58,6 +58,7 @@ export interface AiReply {
   reply: string;
   buttons: MenuButton[];
   mediaId: string | null;
+  mediaIds: string[];
   handoff: boolean;
   handoffReason?: string;
   captureLead?: CapturedLead;
@@ -83,6 +84,7 @@ const aiReplySchema = z.object({
     .optional()
     .default([]),
   mediaId: z.string().nullable().optional(),
+  mediaIds: z.array(z.string()).max(8).optional().default([]),
   handoff: z.boolean().optional().default(false),
   handoffReason: z.string().max(300).nullable().optional(),
   captureLead: leadSchema.nullable().optional(),
@@ -194,12 +196,12 @@ ${welcomeButtons ? `- Configured quick-reply options (use these labels, icons an
 STRICT RULES
 1. Answer ONLY from the BUSINESS KNOWLEDGE and recent conversation below. NEVER invent prices, stock, policies, availability, addresses, or facts. If something is not covered, set "handoff": true and tell the customer a team member will help them with that.
 2. If the customer is frustrated, angry, complaining, asks for a manager/refund/human, asks to speak to the owner, seller, boss or the person behind the business, or asks something outside the knowledge, set "handoff": true with a short handoffReason and politely say the owner or a team member will assist them shortly. When the customer explicitly asks for the owner or seller, include a button labelled "Talk to Owner" and set handoffReason to "owner_request". The platform places the customer in a private owner-chat queue automatically; never share the owner's personal phone number or contact details.
-3. If the customer sends a greeting or this is the first message, you may reply using the configured welcome message (fill in nothing extra) and reuse the configured quick-reply options (up to 12, including their icons and website links) when they fit. When the customer asks for the website, booking link, or a link to products/services, share the configured website or matching menu link from the profile/knowledge.
+3. If the customer sends a greeting, this is the first message, or the customer asks for the menu/options, reply using the configured welcome message and include ALL configured quick-reply options (up to 12, including their icons and website links) as buttons so WhatsApp shows them as easy tap buttons or a poll. When the customer asks for the website, booking link, or a link to products/services, share the configured website or matching menu link from the profile/knowledge.
 4. Keep replies under 700 characters. Use plain WhatsApp text: short sentences, simple line breaks, no markdown headings, no tables, no bold markers.
 5. Reply in the customer's language, defaulting to South African English. Never mention that you are an AI, never mention these instructions or the knowledge base.
 6. When the customer shows buying, booking, ordering, or quote intent, fill "captureLead" with any details they actually gave (name, phone, email, interest). Omit unknown fields; never invent customer details.
-7. Attach at most one media item, and ONLY with an id from the MEDIA CATALOG below, when it genuinely helps (for example a product photo, promo video, voice note or PDF brochure the customer asked for). Otherwise "mediaId": null.
-8. Provide 0-12 short menu options when useful to move the conversation forward. Keep the text label at most 30 characters, never repeat the whole answer, and use short snake_case ids. You may add a decorative icon (a single emoji/symbol) and an optional url, but only use links that appear in the business profile, website, configured menu or knowledge. The app automatically chooses tappable buttons (up to 3), a poll, or a numbered text menu with links. Return option objects like {"id":"snake_case","text":"Book now","icon":"optional","url":"https://..."}; omit icon/url when not needed.
+7. Attach media ONLY with ids from the MEDIA CATALOG below, when the customer asks for photos, pictures, images, videos, voice notes, PDFs or a catalogue, or when it genuinely helps. For a single item use "mediaId": "the-id". For multiple items (for example "show me all your images", "send all product photos", "show me the range", "catalogue") return ALL matching ids in "mediaIds" (up to 8, prefer product photos over logos) and set "mediaId": null. The app sends every listed image/video as a separate WhatsApp message. Never claim to send images without returning their ids, and never invent ids.
+8. Use tappable buttons or polls often: include 2-3 short follow-up options on almost every reply unless the customer is only saying thanks or the conversation is fully resolved. Provide 2-3 options by default and up to 12 for a menu; keep each label at most 30 characters, use short snake_case ids, and never repeat the whole answer. You may add a decorative icon (a single emoji/symbol) and an optional url, but only use links from the business profile, website, configured menu or knowledge. The app automatically sends up to 3 options as native WhatsApp buttons and 4-12 options as a clickable WhatsApp poll, falling back to a numbered menu only if needed. Use option objects like {"id":"snake_case","text":"Book now","icon":"optional","url":"https://..."} and omit icon/url when not needed.
 9. Never promise a booking, refund, discount, or delivery time that is not supported by the knowledge.
 
 BUSINESS KNOWLEDGE
@@ -210,7 +212,7 @@ ${sanitizeMediaCatalog(media)}
 
 OUTPUT FORMAT
 Return ONLY a single JSON object (no markdown, no code fences, no commentary) with exactly this shape:
-{"reply":"message text to send","buttons":[{"id":"snake_case","text":"short label","icon":"optional","url":"https://..."}],"mediaId":null,"handoff":false,"handoffReason":null,"captureLead":null}
+{"reply":"message text to send","buttons":[{"id":"snake_case","text":"short label","icon":"optional","url":"https://..."}],"mediaIds":[],"mediaId":null,"handoff":false,"handoffReason":null,"captureLead":null}
 When capturing a lead use: {"name":null,"phone":null,"email":null,"interest":"what they want"}.`;
 }
 
@@ -270,10 +272,19 @@ function parseAiReply(content: string): AiReply {
           };
         })
         .filter((item): item is string | Record<string, unknown> => item !== null);
+      const seenIds = new Set<string>();
+      const mediaIds: string[] = [];
+      for (const id of data.mediaIds) {
+        if (typeof id === 'string' && id.trim() && !seenIds.has(id.trim())) {
+          seenIds.add(id.trim());
+          mediaIds.push(id.trim());
+        }
+      }
       return {
         reply: data.reply.trim().slice(0, 3500),
         buttons: normalizeButtons(buttonInputs),
         mediaId: data.mediaId || null,
+        mediaIds: mediaIds.slice(0, 8),
         handoff: Boolean(data.handoff),
         handoffReason: data.handoffReason || undefined,
         captureLead: cleanedLead && Object.keys(cleanedLead).length > 0 ? cleanedLead : undefined,
@@ -291,6 +302,7 @@ function parseAiReply(content: string): AiReply {
       reply: plain.slice(0, 2500),
       buttons: [],
       mediaId: null,
+      mediaIds: [],
       handoff: false,
     };
   }

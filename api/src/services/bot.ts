@@ -203,28 +203,51 @@ function mediaFromAsset(asset: MediaAsset): NonNullable<OutboundContent['media']
   };
 }
 
-function chooseMedia(aiMediaId: string | null, userText: string, media: MediaAsset[]): MediaAsset | null {
-  if (aiMediaId) {
-    const explicit = media.find((m) => m.id === aiMediaId);
-    if (explicit) return explicit;
-  }
+function chooseMediaList(
+  aiMediaIds: string[],
+  aiMediaId: string | null,
+  userText: string,
+  media: MediaAsset[]
+): MediaAsset[] {
+  const byId = new Map(media.map((item) => [item.id, item]));
+  const explicit: MediaAsset[] = [];
+  const addExplicit = (id: string | null | undefined) => {
+    const found = id ? byId.get(id.trim()) : undefined;
+    if (found && !explicit.some((item) => item.id === found.id)) explicit.push(found);
+  };
+  for (const id of aiMediaIds || []) addExplicit(id);
+  addExplicit(aiMediaId);
+  if (explicit.length > 0) return explicit.slice(0, 8);
+
   const lower = userText.toLowerCase();
-  if (
-    !/(photo|picture|pic|image|video|clip|voice|audio|note|pdf|document|brochure|file|show me|view|see the|menu|catalog|catalogue|price list)/i.test(
+  const visualIntent =
+    /(photo|picture|pic|image|video|clip|voice|audio|note|pdf|document|brochure|file|show me|view|see the|see all|menu|catalog|catalogue|price list|gallery|range)/i;
+  if (!visualIntent.test(lower)) return [];
+
+  const wantsAll =
+    /\b(all|every|everything|range|catalog|catalogue|gallery|list of)\b.{0,40}\b(image|photo|picture|pic|product|item|menu|range)\b/i.test(
       lower
-    )
-  ) {
-    return null;
+    ) ||
+    /^\s*(images?|photos?|pictures?|pics?|gallery|all images?)\s*[!?.]*\s*$/i.test(lower) ||
+    (/\b(all|every|everything)\b/i.test(lower) && /(image|photo|picture|pic)/i.test(lower));
+
+  const tagMatches = media.filter((m) => {
+    if (!m.tags) return false;
+    return m.tags
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .some((t) => t.length > 2 && lower.includes(t));
+  });
+  if (tagMatches.length > 0 && !wantsAll) return tagMatches.slice(0, 6);
+  if (wantsAll || tagMatches.length === 0) {
+    if (wantsAll) {
+      const visuals = media.filter(
+        (m) => (m.kind === 'image' || m.kind === 'video') && !/(^|,\s*)logo(\s*,|$)/i.test(m.tags || '')
+      );
+      if (visuals.length > 0) return visuals.slice(0, 8);
+    }
   }
-  return (
-    media.find((m) => {
-      if (!m.tags) return false;
-      return m.tags
-        .split(',')
-        .map((t) => t.trim().toLowerCase())
-        .some((t) => t.length > 2 && lower.includes(t));
-    }) || null
-  );
+  return tagMatches.slice(0, 6);
 }
 
 async function runAiTurn(params: {
@@ -255,6 +278,7 @@ async function runAiTurn(params: {
         : "Sorry, I couldn't answer that right now. Please try again in a moment.",
       buttons: canHandoff ? [{ id: 'talk_to_owner', text: 'Talk to Owner' }] : [],
       mediaId: null,
+      mediaIds: [],
       handoff: canHandoff,
       handoffReason: `AI error: ${(err as Error).message}`.slice(0, 280),
     };
@@ -268,10 +292,11 @@ async function runAiTurn(params: {
     buttons = buttons.slice(0, 3);
   }
 
-  const selectedMedia = chooseMedia(ai.mediaId, userText, media);
+  const selectedMedia = chooseMediaList(ai.mediaIds || [], ai.mediaId, userText, media);
   const content: OutboundContent = {
     text: ai.reply.trim(),
-    media: selectedMedia ? mediaFromAsset(selectedMedia) : null,
+    media: selectedMedia.length === 1 ? mediaFromAsset(selectedMedia[0]) : null,
+    mediaList: selectedMedia.length > 1 ? selectedMedia.map(mediaFromAsset) : null,
     buttons,
     menuHeader: settings.menuHeader,
     menuFooter: settings.menuFooter,
