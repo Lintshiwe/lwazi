@@ -1,4 +1,4 @@
-# Lwazi — Multi-Tenant WhatsApp Bot SaaS
+# Lwazi: Multi-Tenant WhatsApp Bot SaaS
 
 Lwazi is a production-ready, open-source WhatsApp automation platform for South African
 businesses. Every customer registers a workspace, scans a WhatsApp QR code, uploads their own
@@ -10,10 +10,10 @@ Prisma** and **React + Vite + Tailwind CSS**. Runs on a single small VPS with Do
 
 Licensed under the [MIT License](./LICENSE).
 
-> **Self-host edition — bring your own keys.** This repository is the complete, open-source
+> **Self-host edition: bring your own keys.** This repository is the complete, open-source
 > application you run on **your own server**. There is no hosted service or shared WhatsApp
 > number: you deploy the stack yourself and supply your own credentials in `.env` or the
-> dashboard — your NVIDIA NIM API key (`NVIDIA_API_KEY`, or per workspace in Settings →
+> dashboard: your NVIDIA NIM API key (`NVIDIA_API_KEY`, or per workspace in Settings →
 > AI assistant), the WAHA API key (`WAHA_API_KEY`), and your own WhatsApp number scanned from
 > the dashboard QR code. Everything (knowledge base, media, conversations, leads) stays in your
 > database and volumes.
@@ -22,29 +22,29 @@ Licensed under the [MIT License](./LICENSE).
 
 ## Highlights
 
-- **Self-serve multi-tenant onboarding** — register, 4-step wizard (business profile → WhatsApp
+- **Self-serve multi-tenant onboarding**: register, 4-step wizard (business profile → WhatsApp
   QR → knowledge & media → AI & welcome menu), all from the dashboard.
-- **Connect button starts the session** — clicking **Connect WhatsApp** in the dashboard or
+- **Connect button starts the session**: clicking **Connect WhatsApp** in the dashboard or
   onboarding wizard creates/starts that tenant's WAHA session (`tenant_<id>`) and renders the
   live QR code with automatic refresh.
-- **Rich WhatsApp replies** — text, images (JPEG/PNG/WebP), videos (MP4), and quick-reply
+- **Rich WhatsApp replies**: text, images (JPEG/PNG/WebP), videos (MP4), and quick-reply
   buttons. Engines without native buttons automatically fall back to a WAHA poll, then to a
   numbered text menu. Button taps, poll votes and numeric replies are all handled.
-- **Humanised delivery (anti-ban)** — inbound-only replies with `sendSeen` → `startTyping` →
-  random 1.2–2.5 s delay → send → `stopTyping`.
-- **RAG without a vector database** — the tenant's FAQs, pricing, services, hours and policies
+- **Humanised delivery (anti-ban)**: inbound-only replies with `sendSeen` → `startTyping` →
+  random 1.2-2.5 s delay → send → `stopTyping`.
+- **RAG without a vector database**: the tenant's FAQs, pricing, services, hours and policies
   plus the last 16 messages and a media catalog are injected into every NVIDIA prompt. The model
   returns strict JSON with reply, buttons, optional media and handoff/lead-capture signals.
-- **Human handoff** — frustration, complaints, or questions outside the knowledge base trigger
+- **Human handoff**: frustration, complaints, or questions outside the knowledge base trigger
   a "Talk to a Human" button, pause the AI for that chat and flag it in the inbox.
-- **Live inbox** — real-time conversations per tenant, manual replies with text/photo/video/
+- **Live inbox**: real-time conversations per tenant, manual replies with text/photo/video/
   buttons, pause/resume AI per chat, capture leads.
-- **Leads pipeline** — AI-captured and manual leads, status tracking (`new → contacted → won /
+- **Leads pipeline**: AI-captured and manual leads, status tracking (`new → contacted → won /
   lost`), one-click CSV export.
-- **Multi-tenant isolation** — every query is scoped by `tenantId`; each workspace has its own
+- **Multi-tenant isolation**: every query is scoped by `tenantId`; each workspace has its own
   WAHA session, knowledge base, media library, conversations, leads and optional encrypted
   NVIDIA API key.
-- **Lightweight** — SQLite by default (switch to PostgreSQL with one env var), no Redis, no
+- **Lightweight**: SQLite by default (switch to PostgreSQL with one env var), no Redis, no
   queue, no browser needed when using the GOWS engine.
 
 ---
@@ -87,23 +87,54 @@ Licensed under the [MIT License](./LICENSE).
 5. The NVIDIA NIM model receives the tenant's business profile, opening hours, knowledge base,
    media catalog, welcome menu and recent history. It returns JSON:
    `{ reply, buttons, mediaId, handoff, handoffReason, captureLead }`.
-6. The delivery service marks the message seen, starts typing, waits 1.2–2.5 s, sends the
+6. The delivery service marks the message seen, starts typing, waits 1.2-2.5 s, sends the
    reply/media/buttons using the correct engine path, then stops typing.
 7. If the model requests a handoff, the chat is flagged and auto-replies pause until an agent
    resumes AI from the inbox. Captured leads are saved automatically.
 
 ### System diagrams
 
-Detailed **system architecture**, **use case** and **activity (swimlane)** diagrams are in
-[`docs/diagrams/DIAGRAMS.md`](./docs/diagrams/DIAGRAMS.md). The editable
-[Drawer](https://drawer-7be.pages.dev/) sources (`.drawer`), exported PNGs and Mermaid equivalents
-live in `docs/diagrams/`. The architecture diagram is composed from Drawer library-pack components
-(C4 Architecture, Architecture diagram components, System Design Components, IT Logos and Oracle
-Cloud Infrastructure Icons); the packs and items are listed in `DIAGRAMS.md`.
+The three diagrams below are the visual reference for how Lwazi is put together and how a WhatsApp message moves through it. Each is exported from the editable [Drawer](https://drawer-7be.pages.dev/) source in [`docs/diagrams/`](./docs/diagrams), and has a Mermaid equivalent plus extra notes in [`DIAGRAMS.md`](./docs/diagrams/DIAGRAMS.md).
 
-- [`system-architecture.png`](./docs/diagrams/system-architecture.png) — containers (nginx, Fastify API, WAHA), volumes, NVIDIA NIM, WhatsApp, webhook and REST flows.
-- [`usecase-diagram.png`](./docs/diagrams/usecase-diagram.png) — actors, system boundary and 21 use cases across setup, inbox/handoff and AI runtime.
-- [`activity-diagram.png`](./docs/diagrams/activity-diagram.png) — inbound WhatsApp message → RAG reply → humanized delivery / human handoff.
+#### 1. System architecture
+
+![Lwazi system architecture diagram](./docs/diagrams/system-architecture.png)
+
+This diagram shows the production deployment as one Docker Compose stack on a single small cloud VM (for example the Oracle Cloud micro instance used for testing). It covers:
+
+- **Public entry point:** the browser dashboard talks to the `whatsapp-web` nginx container over HTTPS on port 80. nginx serves the React single-page app and proxies `/api/*` and `/uploads/*` to the API.
+- **Application tier:** `whatsapp-api` is the Fastify 5 + Prisma service. It owns tenant auth, all `/api` routes, the bot engine, NVIDIA NIM calls, humanized delivery and tenant isolation. Its build is shown as three cards: HTTP routes, core services and data access.
+- **WhatsApp gateway:** `whatsapp-waha` runs the WAHA GOWS engine. The API calls it over REST with `X-Api-Key`; WAHA calls back to the API with `message`, `session.status` and `poll.vote` webhooks protected by `X-Webhook-Secret`. WAHA also holds the live WebSocket connection to WhatsApp (Meta) on behalf of each linked phone number.
+- **Persistence:** `./data` holds the SQLite database (or PostgreSQL when configured), `./uploads` stores tenant media served under `/uploads/<tenantId>/`, and `./.sessions` keeps WAHA session credentials so linked numbers survive restarts.
+- **External services:** customers chat with the business through WhatsApp, and the API sends retrieval-augmented prompts over HTTPS to `integrate.api.nvidia.com/v1` and receives structured JSON replies.
+
+The architecture uses icons and shapes from Drawer library packs: C4 Architecture, Architecture diagram components, System Design Components, IT Logos and Oracle Cloud Infrastructure Icons. The exact items are credited in [`DIAGRAMS.md`](./docs/diagrams/DIAGRAMS.md). Editable source: [`system-architecture.drawer`](./docs/diagrams/system-architecture.drawer); Mermaid source: [`system-architecture.mmd`](./docs/diagrams/system-architecture.mmd).
+
+#### 2. Use case diagram
+
+![Lwazi use case diagram](./docs/diagrams/usecase-diagram.png)
+
+This diagram maps the actors around the Lwazi system boundary and the 21 use cases they can perform, grouped into three coloured columns:
+
+- **Setup and configuration (green):** the Business Owner (tenant admin) registers or logs in, completes the 4-step onboarding wizard, sets the business profile and operating hours, connects WhatsApp via a live QR code, manages the knowledge base and media library, configures the AI and welcome menu, and applies an industry template.
+- **Inbox, leads and handoff (coral):** the Human Agent views the live inbox, replies manually with text, media or buttons, pauses and resumes AI per chat, manages leads and exports CSV, takes over handed-off chats and saves leads manually.
+- **AI automation runtime (blue):** the runtime receives inbound WhatsApp webhooks, searches the tenant knowledge base, generates an AI reply from that knowledge plus recent history (which includes the knowledge-base search), captures leads automatically, sends rich media, sends buttons, a poll or a numbered text menu, and delivers replies with humanized typing and delays.
+
+Actors outside the boundary show ownership and integration: the Business Owner drives setup use cases, the Human Agent drives inbox and handoff use cases, the Customer triggers the inbound webhook, and the NVIDIA NIM AI and WAHA Gateway provide reasoning and WhatsApp delivery. Editable source: [`usecase-diagram.drawer`](./docs/diagrams/usecase-diagram.drawer); Mermaid source: [`usecase-diagram.mmd`](./docs/diagrams/usecase-diagram.mmd).
+
+#### 3. Activity diagram
+
+![Lwazi activity diagram](./docs/diagrams/activity-diagram.png)
+
+This swimlane diagram traces one complete inbound message through four lanes: **Customer**, **WAHA Gateway**, **Lwazi Bot Engine (API + NVIDIA NIM)** and **Human Agent (Inbox)**.
+
+1. The customer sends a WhatsApp message. WAHA receives it and fires a webhook; the bot engine verifies the shared secret, maps the session name to a tenant and checks that the tenant and chat are valid (otherwise it ignores the request or returns 401).
+2. The engine deduplicates the WAHA message ID, stores the inbound message, and checks whether AI is active for that chat. If AI is paused or the chat is already handed off, the Human Agent replies from the inbox instead.
+3. For an active AI chat, the engine loads the tenant knowledge base, recent history and media catalog, then calls NVIDIA NIM. A successful call returns structured JSON; a failed call produces a fallback reply and a handoff button.
+4. If the model detects frustration or a question outside the knowledge base, Lwazi sends a "Talk to a Human" button and pauses AI until an agent takes over in the inbox.
+5. Otherwise the reply is delivered through the humanized WAHA flow: `sendSeen` → `startTyping` → a 1.2-2.5 s wait → send → `stopTyping`. The gateway sends it to the customer. Delivery errors are logged as a system message; successful conversations check for lead intent and save or update a lead when one is detected.
+
+Editable source: [`activity-diagram.drawer`](./docs/diagrams/activity-diagram.drawer); Mermaid source: [`activity-diagram.mmd`](./docs/diagrams/activity-diagram.mmd).
 
 ---
 
@@ -196,7 +227,7 @@ curl http://localhost:3000/api/health
    is configured).
 
 > **Local test without a phone?** You can still register, add knowledge/media, apply a
-> template, configure the AI, and simulate the webhook with `curl` (see below) — outbound
+> template, configure the AI, and simulate the webhook with `curl` (see below); outbound
 > WhatsApp sends will only succeed while a WAHA session is `WORKING`.
 
 ### Lightweight image for small servers
@@ -224,13 +255,13 @@ handles the customer's selection.
 | `WEB_PORT` | `8080` | Host port for the web dashboard (nginx). |
 | `API_PORT` | `3000` | Host port for the Fastify API. |
 | `WAHA_PORT` | `3001` | Host port for the WAHA API. |
-| `JWT_SECRET` | — | Secret used to sign tenant JWTs (also derives the media/key encryption key). **Required.** |
+| `JWT_SECRET` | - | Secret used to sign tenant JWTs (also derives the media/key encryption key). **Required.** |
 | `CORS_ORIGIN` | `http://localhost:8080` | Comma-separated allowed browser origins for direct API access. |
 | `DATABASE_URL` | `file:/app/data/waha-saas.db` | SQLite path or `postgresql://user:pass@host:5432/db`. |
 | `WAHA_IMAGE` | `devlikeapro/waha:latest` | WAHA Docker image; use `devlikeapro/waha:gows` for low-memory hosts. |
 | `WAHA_ENGINE` | `GOWS` | Default WAHA engine (`GOWS`, `WEBJS`, `WPP`, `NOWEB`). |
-| `WAHA_API_KEY` | — | Shared key for WAHA REST calls (`X-Api-Key`). **Required.** |
-| `WAHA_WEBHOOK_SECRET` | — | Secret WAHA sends as `X-Webhook-Secret`; webhooks are rejected if it doesn't match. |
+| `WAHA_API_KEY` | - | Shared key for WAHA REST calls (`X-Api-Key`). **Required.** |
+| `WAHA_WEBHOOK_SECRET` | - | Secret WAHA sends as `X-Webhook-Secret`; webhooks are rejected if it doesn't match. |
 | `WAHA_BASE_URL` | `http://waha:3000` | Internal WAHA URL as seen from the API container. |
 | `WAHA_MEDIA_BASE_URL` | `http://api:3000` | URL prefix WAHA uses to fetch uploaded media; must be reachable from the WAHA container. |
 | `NVIDIA_API_KEY` | empty | Optional platform-wide default NVIDIA key. Tenants can override it in Settings. |
@@ -250,8 +281,8 @@ reverse proxy (Caddy, Nginx, Traefik) in front of the web port in production.
 Lwazi uses the OpenAI-compatible endpoint
 `https://integrate.api.nvidia.com/v1/chat/completions`.
 
-- **Platform key** — set `NVIDIA_API_KEY` in `.env`. Every tenant without its own key uses it.
-- **Per-tenant key** — a tenant can paste their own `nvapi-…` key in onboarding/Settings. It is
+- **Platform key**: set `NVIDIA_API_KEY` in `.env`. Every tenant without its own key uses it.
+- **Per-tenant key**: a tenant can paste their own `nvapi-…` key in onboarding/Settings. It is
   encrypted with AES-256-GCM (key derived from `JWT_SECRET` and stored per workspace) and is
   never returned to the browser.
 
@@ -262,18 +293,18 @@ selectable in the dashboard:
 
 | Model | Best for | Notes |
 | --- | --- | --- |
-| `nvidia/nemotron-3.5-lightning-30b-a3b` | Default — fast replies | Recommended for WhatsApp latency (~1–2.5s) |
+| `nvidia/nemotron-3.5-lightning-30b-a3b` | Default, fast replies | Recommended for WhatsApp latency (~1-2.5s) |
 | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Lightweight alternative | Compact and fast (~1.5s) |
 | `moonshotai/kimi-k3.1-pro` | Stronger multilingual replies | Slower (15s+ per reply) |
 
 > Reasoning models on NVIDIA NIM can spend the whole token budget on hidden reasoning unless
 > thinking is disabled. The API sends `chat_template_kwargs: { "enable_thinking": false }` for
-> this reason — do not remove it or replies may come back empty.
+> this reason; do not remove it or replies may come back empty.
 >
 > **Do not use** `meta/llama-3.1-70b-instruct`, `meta/llama-3.1-8b-instruct`,
 > `meta/llama-3.3-70b-instruct`, `nvidia/llama-3.1-nemotron-70b-instruct`,
 > `nvidia/llama-3.3-nemotron-super-49b-v1.5`, `nvidia/nemotron-3.5-bolt-e4b` or
-> `nvidia/google/gemma-4-31b-it` — these are retired, degraded or unavailable on NVIDIA NIM.
+> `nvidia/google/gemma-4-31b-it`: these are retired, degraded or unavailable on NVIDIA NIM.
 > Check `GET https://integrate.api.nvidia.com/v1/models` with your key if a model starts
 > failing, and update `NVIDIA_MODEL` or the model in Settings. The dashboard model list lives in
 > `api/src/services/ai.ts` (`AI_MODELS`).
@@ -309,9 +340,8 @@ paused for an agent.
   `WAHA_WEBHOOK_SECRET` authenticates WAHA; the webhook route is public only in the sense that
   it doesn't require a JWT.
 - **One WAHA instance per host is fine** for dozens of sessions in GOWS; each active session
-  costs roughly 100–200 MB RAM. For larger scale, run multiple WAHA containers or
-  `docker compose up --scale waha=N` is *not* supported with the bundled session volume —
-  deploy separate WAHA instances (and point each tenant to one) instead.
+  costs roughly 100-200 MB RAM. For larger scale, run multiple WAHA containers or
+  `docker compose up --scale waha=N` is *not* supported with the bundled session volume. Deploy separate WAHA instances (and point each tenant to one) instead.
 - **PostgreSQL:** the entrypoint runs `scripts/prepare-db.mjs` which rewrites
   `prisma/schema.prisma` to `provider = "postgresql"` when `DATABASE_URL` starts with
   `postgres://` or `postgresql://`, then generates the client and runs `prisma db push`. Point
@@ -334,31 +364,31 @@ DATABASE_URL=file:/app/data/waha-saas.db
 ```
 
 Use a swap file if the host has ≤1 GB RAM, expose ports 80/443 through your cloud firewall,
-and run `./setup.sh`. The API + web + WAHA GOWS stack idles at roughly 350–550 MB.
+and run `./setup.sh`. The API + web + WAHA GOWS stack idles at roughly 350-550 MB.
 
 ---
 
 ## Dashboard guide
 
-- **Landing / Register / Login** — marketing page and email/password accounts (JWT, bcrypt).
+- **Landing / Register / Login**: marketing page and email/password accounts (JWT, bcrypt).
 - **Onboarding wizard**
   1. Business profile, timezone (SAST by default) and weekly operating hours.
-  2. WhatsApp connection — WAHA session is started automatically and the QR code is shown.
-  3. Knowledge base + media library — add FAQs, pricing, services, hours, policies; upload
+  2. WhatsApp connection: WAHA session is started automatically and the QR code is shown.
+  3. Knowledge base + media library: add FAQs, pricing, services, hours, policies; upload
      JPEG/PNG/WebP images and MP4 videos with trigger tags.
-  4. AI & welcome menu — choose an industry template, select a model, paste an NVIDIA key (or
+  4. AI & welcome menu: choose an industry template, select a model, paste an NVIDIA key (or
      use the platform key), customise the welcome message and up to three buttons.
-- **Dashboard** — stats (conversations, inbound today, leads, handoffs), connection panel with
+- **Dashboard**: stats (conversations, inbound today, leads, handoffs), connection panel with
   live QR, setup checklist, recent conversations and AI status.
-- **Inbox** — tenant conversations, live polling, message bubbles with media, manual replies
+- **Inbox**: tenant conversations, live polling, message bubbles with media, manual replies
   as text or uploaded media or up to three buttons, per-chat AI pause/resume, handoff flags,
   and a **Save lead** action. Manual replies pause the AI for that chat automatically.
-- **Knowledge** — searchable, editable entries (`faq`, `pricing`, `service`, `hours`, `policy`)
+- **Knowledge**: searchable, editable entries (`faq`, `pricing`, `service`, `hours`, `policy`)
   with tags used by the AI.
-- **Media** — upload/copy URL/delete images and videos with captions and tags. Images can be
+- **Media**: upload/copy URL/delete images and videos with captions and tags. Images can be
   attached by the AI or sent manually.
-- **Leads** — filter by status, search, add/edit, change status inline, delete, export CSV.
-- **Settings** — business profile and hours, WhatsApp session details, AI toggles/key/model,
+- **Leads**: filter by status, search, add/edit, change status inline, delete, export CSV.
+- **Settings**: business profile and hours, WhatsApp session details, AI toggles/key/model,
   welcome menu editor, industry templates, and sign-out.
 
 ---
@@ -456,8 +486,8 @@ but you should also follow operational best practices:
 
 **Built in**
 
-- Replies only to inbound messages — never initiates chats or broadcasts.
-- Human pacing: `sendSeen` → `startTyping` → random 1.2–2.5 s delay → send → `stopTyping`.
+- Replies only to inbound messages: never initiates chats or broadcasts.
+- Human pacing: `sendSeen` → `startTyping` → random 1.2-2.5 s delay → send → `stopTyping`.
 - Typing actions are best-effort and failures never block a reply.
 - Per-tenant sessions, no shared session across businesses.
 - AI handoff when a human is needed, so frustrated customers don't get loops of bot replies.
@@ -467,7 +497,7 @@ but you should also follow operational best practices:
 
 - Use a dedicated SIM/number for the bot, warmed up gradually (start with low volume).
 - Ask customers to opt in before messaging them; don't import lists or send cold messages.
-- Avoid identical bulk replies — the AI generates contextual answers from your knowledge base.
+- Avoid identical bulk replies; the AI generates contextual answers from your knowledge base.
 - Don't send unsolicited media or links; attach media only when relevant.
 - Monitor the inbox and take over conversations quickly; respond to handoffs.
 - Keep `WAHA_ENGINE=GOWS` unless you specifically need native buttons; it is lighter and
@@ -514,7 +544,7 @@ cd web && npm run build
 | --- | --- |
 | `docker compose` cannot connect to daemon | Start Docker (`sudo systemctl start docker`) or add your user to the `docker` group, then re-run `./setup.sh`. |
 | API container restarts / healthcheck fails | Check `docker compose logs api`. Usually a missing secret in `.env` (`JWT_SECRET`, `WAHA_API_KEY`) or an empty `/app/data` volume permission. |
-| QR code never appears | WAHA may still be starting or pulling its image; check `docker compose logs waha`. Press **Refresh QR** or **Restart session**. Note WAHA's first QR expires after ~60 s and retries a few times before `FAILED` — press Restart. |
+| QR code never appears | WAHA may still be starting or pulling its image; check `docker compose logs waha`. Press **Refresh QR** or **Restart session**. Note WAHA's first QR expires after ~60 s and retries a few times before `FAILED`; press **Restart**. |
 | Status stays `STOPPED` / Connect does nothing | Confirm WAHA is reachable from the API (`WAHA_BASE_URL=http://waha:3000`) and `WAHA_API_KEY` matches in both services. Check `GET /waha/status`. |
 | Webhooks return 401 | `WAHA_WEBHOOK_SECRET` must match on both sides; re-run `./setup.sh` or update `.env` and restart. |
 | AI replies with handoff every time | No knowledge entries yet, or no NVIDIA key configured. Add knowledge in the dashboard and set `NVIDIA_API_KEY` or a tenant key in Settings. |
