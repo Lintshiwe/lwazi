@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '../db';
 import { requireTenant } from '../lib/context';
 import { HttpError } from '../lib/http';
-import { refreshSessionState } from '../services/bot';
+import { endOwnerChat, refreshSessionState } from '../services/bot';
 import {
   sendContactOutbound,
   sendLocationOutbound,
@@ -14,6 +14,7 @@ import { importChatHistory } from '../services/import';
 import { normalizeButtons } from '../services/menu';
 import { waha } from '../services/waha';
 import { normalizePhoneInput } from '../services/wa-extras';
+import { isOwnerHandoffReason, ownerChatStatus } from '../services/owner-relay';
 
 const replySchema = z.object({
   type: z
@@ -350,6 +351,12 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
     const existing = await db.conversation.findFirst({ where: { id, tenantId: tenant.id } });
     if (!existing) throw new HttpError(404, 'Conversation not found');
 
+    if (!input.paused && isOwnerHandoffReason(existing.handoffReason)) {
+      const result = await endOwnerChat(tenant.id, existing.id);
+      if (!result) throw new HttpError(404, 'Conversation not found');
+      return { conversation: result.conversation };
+    }
+
     const conversation = await db.conversation.update({
       where: { id: existing.id },
       data: input.paused
@@ -357,5 +364,19 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
         : { aiPaused: false, handoff: false, handoffReason: null },
     });
     return { conversation };
+  });
+
+  /** End the current owner relay chat (or remove a waiting customer) and activate the next in queue. */
+  app.post('/inbox/conversations/:id/owner-chat/end', { preHandler: app.authenticate }, async (request) => {
+    const { id } = request.params as { id: string };
+    const { tenant } = await requireTenant(request);
+    const existing = await db.conversation.findFirst({ where: { id, tenantId: tenant.id } });
+    if (!existing) throw new HttpError(404, 'Conversation not found');
+    if (ownerChatStatus(existing.handoffReason) === 'none') {
+      throw new HttpError(400, 'This conversation is not in the owner chat queue');
+    }
+    const result = await endOwnerChat(tenant.id, id);
+    if (!result) throw new HttpError(404, 'Conversation not found');
+    return result;
   });
 }

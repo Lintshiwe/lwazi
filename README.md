@@ -55,8 +55,16 @@ Licensed under the [MIT License](./LICENSE).
 - **RAG without a vector database**: the tenant's FAQs, pricing, services, hours and policies
   plus the last 16 messages and a media catalog are injected into every NVIDIA prompt. The model
   returns strict JSON with reply, buttons, optional media and handoff/lead-capture signals.
+- **Owner relay with live queue**: customers can ask to speak to the owner, seller, manager or
+  the person behind the business just by texting naturally (for example "Can I talk to the
+  owner?") or by tapping the bot's **Talk to Owner** button. The owner chats with them through
+  the dashboard Inbox while the customer stays on the business WhatsApp chat, so the owner's
+  personal number is never exposed. Only one customer talks to the owner at a time; extra
+  requests wait in a FIFO queue, are told their queue position by the bot, and are activated
+  automatically when the owner presses **End owner chat**. Ending a waiting chat removes it
+  from the queue and resumes the AI. The AI never answers over an active owner chat.
 - **Human handoff**: frustration, complaints, or questions outside the knowledge base trigger
-  a "Talk to a Human" button, pause the AI for that chat and flag it in the inbox.
+  a "Talk to Owner" button, pause the AI for that chat and flag it in the inbox.
 - **Live inbox**: real-time conversations per tenant, manual replies with text, photo, video,
   voice note, document, buttons, location or contact card, quoted replies, message reactions,
   read receipt ticks, number-validated new chats, history import, pause/resume AI per chat,
@@ -413,7 +421,10 @@ and run `./setup.sh`. The API + web + WAHA GOWS stack idles at roughly 350-550 M
   error). The header offers **Import history** (pulls recent chats and messages from WAHA with
   deduplication) and **New chat** (checks the phone number on WhatsApp first). Each chat has AI
   pause/resume, handoff flags, a group badge for business groups, and a **Save lead** action.
-  Manual replies pause the AI for that chat automatically.
+  Manual replies pause the AI for that chat automatically. When a customer is in the owner
+  relay queue, the header shows **Owner chat active** or **In owner queue** and offers
+  **End owner chat** (or **Remove from queue**); ending the active chat sends the next waiting
+  customer a "It is your turn" message automatically.
 - **Knowledge**: searchable, editable entries (`faq`, `pricing`, `service`, `hours`, `policy`)
   with tags used by the AI.
 - **Media**: upload/copy URL/delete images, videos, voice notes and documents with captions and
@@ -484,7 +495,8 @@ All endpoints are prefixed with `/api`. Authenticated endpoints expect
 | `GET` | `/inbox/conversations/:id` | Conversation + last 200 messages (marks read, returns `{ conversation, messages }`). |
 | `POST` | `/inbox/conversations/:id/read` | Mark read. |
 | `POST` | `/inbox/conversations/:id/reply` | Manual reply: `{ type: 'text' \| 'image' \| 'video' \| 'audio' \| 'document' \| 'buttons' \| 'location' \| 'contact', text?, mediaId?, buttons?, replyTo?, latitude?, longitude?, title?, address?, contactName?, contactPhone?, contactOrg? }`; pauses AI for the chat. |
-| `PATCH` | `/inbox/conversations/:id/ai` | `{ paused: boolean }`; resuming clears handoff. |
+| `PATCH` | `/inbox/conversations/:id/ai` | `{ paused: boolean }`; resuming clears handoff (and ends an owner relay chat if active). |
+| `POST` | `/inbox/conversations/:id/owner-chat/end` | End an active owner relay chat or remove a waiting customer from the owner queue, then activate and notify the next waiting customer. Returns `{ conversation, nextConversation, queueLength }`. |
 | `GET` / `POST` | `/leads` | List (`?status=&q=`) / create lead. |
 | `PATCH` / `DELETE` | `/leads/:id` | Update status/details / delete. |
 | `GET` | `/leads/export.csv` | CSV download of tenant leads. |

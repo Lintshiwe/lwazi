@@ -5,6 +5,18 @@ import { generateAiReply, resolveTenantNvidiaKey, type AiHistoryMessage, type Ai
 import { extractWahaMessageId, sendOutbound, type OutboundContent } from './delivery';
 import { syncLeadLabel } from './labels';
 import { resolveMenuSelection, type MenuButton } from './menu';
+import {
+  OWNER_ACTIVE,
+  OWNER_WAITING_PREFIX,
+  formatOwnerWaitingReason,
+  isOwnerRequest,
+  ownerActivatedMessage,
+  ownerChatStatus,
+  ownerConnectedMessage,
+  ownerEndedMessage,
+  ownerQueueRemovedMessage,
+  ownerWaitingMessage,
+} from './owner-relay';
 import { waha, type WahaSession } from './waha';
 import { mapImportedType, normalizeAck, previewForType } from './wa-extras';
 
@@ -226,7 +238,7 @@ async function runAiTurn(params: {
       reply: canHandoff
         ? "Sorry, I couldn't answer that automatically. Let me connect you with a team member who can help."
         : "Sorry, I couldn't answer that right now. Please try again in a moment.",
-      buttons: canHandoff ? [{ id: 'talk_to_human', text: 'Talk to a Human' }] : [],
+      buttons: canHandoff ? [{ id: 'talk_to_owner', text: 'Talk to Owner' }] : [],
       mediaId: null,
       handoff: canHandoff,
       handoffReason: `AI error: ${(err as Error).message}`.slice(0, 280),
@@ -235,8 +247,8 @@ async function runAiTurn(params: {
 
   let buttons: MenuButton[] = ai.buttons;
   if (ai.handoff && settings.handoffEnabled) {
-    const withoutHuman = buttons.filter((b) => !/human|agent|person/i.test(b.text)).slice(0, 2);
-    buttons = [...withoutHuman, { id: 'talk_to_human', text: 'Talk to a Human' }];
+    const withoutHuman = buttons.filter((b) => !/human|agent|person|owner|seller/i.test(b.text)).slice(0, 2);
+    buttons = [...withoutHuman, { id: 'talk_to_owner', text: 'Talk to Owner' }];
   } else if (ai.handoff && !settings.handoffEnabled) {
     buttons = buttons.slice(0, 3);
   }
@@ -294,6 +306,197 @@ async function runAiTurn(params: {
     const fallbackPhone = conversation.contactNumber || (chatId.endsWith('@lid') ? null : phoneFromChatId(chatId));
     await saveCapturedLead(tenant.id, conversation.id, ai.captureLead, fallbackPhone);
   }
+}
+
+async function sendOwnerNotice(
+  tenantId: string,
+  conversationId: string,
+  chatId: string,
+  session: string,
+  text: string
+): Promise<void> {
+  try {
+    await sendOutbound({
+      tenantId,
+      conversationId,
+      chatId,
+      session,
+      content: { text },
+      humanize: true,
+    });
+  } catch (err) {
+    console.error(`[owner-relay] Notice failed for conversation ${conversationId}: ${(err as Error).message}`);
+    await db.message
+      .create({
+        data: {
+          tenantId,
+          conversationId,
+          direction: 'out',
+          type: 'system',
+          body: `Message could not be delivered: ${(err as Error).message}`.slice(0, 240),
+          meta: JSON.stringify({ error: true, ownerRelay: true }),
+        },
+      })
+      .catch(() => undefined);
+  }
+}
+
+/**
+ * Put a customer into the owner relay queue. Only one customer per tenant is
+ * connected to the owner at a time; extra requests wait in FIFO order.
+ */
+export async function handleOwnerChatRequest(params: {
+  tenant: Tenant;
+  settings: TenantSettings;
+  conversation: Conversation;
+  chatId: string;
+}): Promise<Conversation> {
+  const { tenant, settings, conversation, chatId } = params;
+  const currentStatus = ownerChatStatus(conversation.handoffReason);
+  if (currentStatus === 'active') return conversation;
+
+  const active = await db.conversation.findFirst({
+    where: {
+      tenantId: tenant.id,
+      id: { not: conversation.id },
+      handoff: true,
+      handoffReason: OWNER_ACTIVE,
+    },
+  });
+
+  if (!active) {
+    const updated = await db.conversation.update({
+      where: { id: conversation.id },
+      data: {
+        handoff: true,
+        handoffReason: OWNER_ACTIVE,
+        aiPaused: true,
+        pendingMenu: null,
+      },
+    });
+    await sendOwnerNotice(
+      tenant.id,
+      updated.id,
+      chatId,
+      settings.wahaSession,
+      ownerConnectedMessage(tenant.businessName)
+    );
+    return updated;
+  }
+
+  // Keep an existing queue position if the customer texts again while waiting.
+  const waitingReason =
+    currentStatus === 'waiting' && conversation.handoffReason
+      ? conversation.handoffReason
+      : formatOwnerWaitingReason();
+  const updated = await db.conversation.update({
+    where: { id: conversation.id },
+    data: {
+      handoff: true,
+      handoffReason: waitingReason,
+      aiPaused: true,
+      pendingMenu: null,
+    },
+  });
+  const position = await db.conversation.count({
+    where: {
+      tenantId: tenant.id,
+      handoff: true,
+      handoffReason: { startsWith: OWNER_WAITING_PREFIX, lte: waitingReason },
+    },
+  });
+  await sendOwnerNotice(
+    tenant.id,
+    updated.id,
+    chatId,
+    settings.wahaSession,
+    ownerWaitingMessage(Math.max(1, position), tenant.businessName)
+  );
+  return updated;
+}
+
+export interface EndOwnerChatResult {
+  conversation: Conversation;
+  nextConversation: Conversation | null;
+  queueLength: number;
+}
+
+/**
+ * End or remove a customer from the owner chat. If the current customer was
+ * active, the next waiting customer is activated and notified automatically.
+ * AI replies resume for the customer whose owner session ended.
+ */
+export async function endOwnerChat(
+  tenantId: string,
+  conversationId: string
+): Promise<EndOwnerChatResult | null> {
+  const conversation = await db.conversation.findFirst({
+    where: { id: conversationId, tenantId },
+  });
+  if (!conversation) return null;
+
+  const [tenant, settings] = await Promise.all([
+    db.tenant.findUnique({ where: { id: tenantId } }),
+    db.tenantSettings.findUnique({ where: { tenantId } }),
+  ]);
+  const status = ownerChatStatus(conversation.handoffReason);
+  const updated = await db.conversation.update({
+    where: { id: conversation.id },
+    data: { aiPaused: false, handoff: false, handoffReason: null, pendingMenu: null },
+  });
+
+  let nextConversation: Conversation | null = null;
+  if (status !== 'none' && settings) {
+    await sendOwnerNotice(
+      tenantId,
+      updated.id,
+      updated.chatId,
+      settings.wahaSession,
+      status === 'waiting' ? ownerQueueRemovedMessage() : ownerEndedMessage()
+    );
+  }
+
+  if (status === 'active') {
+    const next = await db.conversation.findFirst({
+      where: {
+        tenantId,
+        id: { not: conversation.id },
+        handoff: true,
+        handoffReason: { startsWith: OWNER_WAITING_PREFIX },
+      },
+      orderBy: { handoffReason: 'asc' },
+    });
+    if (next) {
+      nextConversation = await db.conversation.update({
+        where: { id: next.id },
+        data: {
+          handoff: true,
+          handoffReason: OWNER_ACTIVE,
+          aiPaused: true,
+          unread: { increment: 1 },
+          pendingMenu: null,
+        },
+      });
+      if (settings) {
+        await sendOwnerNotice(
+          tenantId,
+          nextConversation.id,
+          nextConversation.chatId,
+          settings.wahaSession,
+          ownerActivatedMessage(tenant?.businessName || 'the owner')
+        );
+      }
+    }
+  }
+
+  const queueLength = await db.conversation.count({
+    where: {
+      tenantId,
+      handoff: true,
+      handoffReason: { startsWith: OWNER_WAITING_PREFIX },
+    },
+  });
+  return { conversation: updated, nextConversation, queueLength };
 }
 
 /** Handle a WAHA `message` webhook (inbound customer message). */
@@ -380,9 +583,21 @@ export async function handleInboundMessage(sessionName: string, payload: any): P
     },
   });
 
+  const selected = resolveMenuSelection(body, updated.pendingMenu);
+  const isManualPause =
+    updated.aiPaused && !updated.handoff && ownerChatStatus(updated.handoffReason) === 'none';
+  if (
+    !isGroup &&
+    settings.handoffEnabled &&
+    !isManualPause &&
+    (isOwnerRequest(body) || (selected ? isOwnerRequest(selected) : false))
+  ) {
+    await handleOwnerChatRequest({ tenant, settings, conversation: updated, chatId });
+    return;
+  }
+
   if (!settings.aiEnabled || updated.aiPaused || updated.handoff) return;
 
-  const selected = resolveMenuSelection(body, updated.pendingMenu);
   const userText =
     selected ||
     body ||
@@ -458,9 +673,17 @@ export async function handlePollVote(sessionName: string, body: any): Promise<vo
     },
   });
 
+  const selected = resolveMenuSelection(option, updated.pendingMenu) || option;
+  const isGroup = chatId.endsWith('@g.us');
+  const isManualPause =
+    updated.aiPaused && !updated.handoff && ownerChatStatus(updated.handoffReason) === 'none';
+  if (!isGroup && settings.handoffEnabled && !isManualPause && isOwnerRequest(selected)) {
+    await handleOwnerChatRequest({ tenant, settings, conversation: updated, chatId });
+    return;
+  }
+
   if (!settings.aiEnabled || updated.aiPaused || updated.handoff) return;
 
-  const selected = resolveMenuSelection(option, updated.pendingMenu) || option;
   await runAiTurn({
     tenant,
     settings,

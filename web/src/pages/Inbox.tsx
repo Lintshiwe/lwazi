@@ -73,6 +73,12 @@ function contactLabel(conversation: Conversation): string {
   return conversation.chatId;
 }
 
+function ownerChatStatus(reason: string | null | undefined): 'none' | 'active' | 'waiting' {
+  if (reason === 'owner_active') return 'active';
+  if (reason && reason.startsWith('owner_waiting:')) return 'waiting';
+  return 'none';
+}
+
 function parseMeta(meta: string | null): Record<string, unknown> {
   if (!meta) return {};
   try {
@@ -489,6 +495,39 @@ export function InboxPage() {
     }
   };
 
+  const endOwnerChat = async () => {
+    if (!detail || togglingAi) return;
+    const conversation = detail.conversation;
+    const status = ownerChatStatus(conversation.handoffReason);
+    setTogglingAi(true);
+    setChatError('');
+    try {
+      const res = await api<{
+        conversation: Conversation;
+        nextConversation: Conversation | null;
+        queueLength: number;
+      }>(`/inbox/conversations/${conversation.id}/owner-chat/end`, { method: 'POST' });
+      setDetail((current) =>
+        current && current.conversation.id === conversation.id
+          ? { ...current, conversation: { ...current.conversation, ...res.conversation, unread: 0 } }
+          : current
+      );
+      if (res.nextConversation) {
+        toast('Owner chat ended. The next customer in the queue is now connected.');
+      } else if (status === 'waiting') {
+        toast('Removed from the owner queue. AI resumed for this chat.');
+      } else {
+        toast('Owner chat ended. AI resumed for this chat.');
+      }
+      void fetchList(true);
+      void fetchDetail(conversation.id, true);
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setTogglingAi(false);
+    }
+  };
+
   const runImport = async () => {
     if (importing) return;
     setImporting(true);
@@ -734,11 +773,19 @@ export function InboxPage() {
                         {conversation.lastMessagePreview || 'No messages yet'}
                       </span>
                       <span className="flex shrink-0 items-center gap-1">
-                        {conversation.handoff && (
+                        {ownerChatStatus(conversation.handoffReason) === 'active' ? (
+                          <span title="Owner chat active" className="text-[#b25a3d]">
+                            <UserRound size={13} />
+                          </span>
+                        ) : ownerChatStatus(conversation.handoffReason) === 'waiting' ? (
+                          <span title="Waiting in owner queue" className="text-[#b7791f]">
+                            <Clock size={13} />
+                          </span>
+                        ) : conversation.handoff ? (
                           <span title="Waiting for a human" className="text-[#b7791f]">
                             <Handshake size={13} />
                           </span>
-                        )}
+                        ) : null}
                         {conversation.aiPaused && !conversation.handoff && (
                           <span title="AI paused" className="text-muted">
                             <Pause size={12} />
@@ -826,12 +873,19 @@ export function InboxPage() {
                         </span>
                       </Badge>
                     )}
-                    {detail.conversation.handoff && <Badge tone="amber">Human handoff</Badge>}
-                    {detail.conversation.aiPaused ? (
-                      <Badge tone="neutral">AI paused</Badge>
+                    {ownerChatStatus(detail.conversation.handoffReason) === 'active' ? (
+                      <Badge tone="green">Owner chat active</Badge>
+                    ) : ownerChatStatus(detail.conversation.handoffReason) === 'waiting' ? (
+                      <Badge tone="amber">In owner queue</Badge>
                     ) : (
-                      <Badge tone="green">AI active</Badge>
+                      detail.conversation.handoff && <Badge tone="amber">Human handoff</Badge>
                     )}
+                    {ownerChatStatus(detail.conversation.handoffReason) === 'none' &&
+                      (detail.conversation.aiPaused ? (
+                        <Badge tone="neutral">AI paused</Badge>
+                      ) : (
+                        <Badge tone="green">AI active</Badge>
+                      ))}
                   </div>
                   <p className="truncate text-[11.5px] text-muted">
                     {detail.conversation.isGroup
@@ -842,17 +896,33 @@ export function InboxPage() {
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <Button
-                    variant={detail.conversation.aiPaused ? 'whatsapp' : 'secondary'}
-                    size="sm"
-                    loading={togglingAi}
-                    icon={detail.conversation.aiPaused ? <Play size={14} /> : <Pause size={14} />}
-                    onClick={toggleAi}
-                  >
-                    <span className="hidden sm:inline">
-                      {detail.conversation.aiPaused ? 'Resume AI' : 'Pause AI'}
-                    </span>
-                  </Button>
+                  {ownerChatStatus(detail.conversation.handoffReason) !== 'none' ? (
+                    <Button
+                      variant="whatsapp"
+                      size="sm"
+                      loading={togglingAi}
+                      icon={<UserRound size={14} />}
+                      onClick={endOwnerChat}
+                    >
+                      <span className="hidden sm:inline">
+                        {ownerChatStatus(detail.conversation.handoffReason) === 'waiting'
+                          ? 'Remove from queue'
+                          : 'End owner chat'}
+                      </span>
+                    </Button>
+                  ) : (
+                    <Button
+                      variant={detail.conversation.aiPaused ? 'whatsapp' : 'secondary'}
+                      size="sm"
+                      loading={togglingAi}
+                      icon={detail.conversation.aiPaused ? <Play size={14} /> : <Pause size={14} />}
+                      onClick={toggleAi}
+                    >
+                      <span className="hidden sm:inline">
+                        {detail.conversation.aiPaused ? 'Resume AI' : 'Pause AI'}
+                      </span>
+                    </Button>
+                  )}
                   <Button
                     variant="secondary"
                     size="sm"
@@ -874,7 +944,22 @@ export function InboxPage() {
 
               {detail.conversation.handoffReason && detail.conversation.handoff && (
                 <div className="border-b border-[#f0e0b5] bg-[#fdf8ea] px-4 py-2 text-xs leading-relaxed text-[#7a5b08]">
-                  <strong>Handoff reason:</strong> {detail.conversation.handoffReason}
+                  {ownerChatStatus(detail.conversation.handoffReason) === 'active' ? (
+                    <>
+                      <strong>Owner chat active.</strong> Replies you send here go straight to the customer
+                      without sharing your number. Press <strong>End owner chat</strong> when done to bring
+                      in the next customer in the queue.
+                    </>
+                  ) : ownerChatStatus(detail.conversation.handoffReason) === 'waiting' ? (
+                    <>
+                      <strong>Waiting in owner queue.</strong> This customer will be activated and notified
+                      automatically when the current owner chat ends.
+                    </>
+                  ) : (
+                    <>
+                      <strong>Handoff reason:</strong> {detail.conversation.handoffReason}
+                    </>
+                  )}
                 </div>
               )}
 
