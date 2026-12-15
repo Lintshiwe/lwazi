@@ -12,6 +12,7 @@ import {
   formatOwnerCareRequest,
   formatOwnerPendingReason,
   formatOwnerWaitingReason,
+  isOwnerCareSender,
   isOwnerRequest,
   ownerAcceptedClientMessage,
   ownerActivatedMessage,
@@ -360,12 +361,6 @@ function clientLabel(conversation: Conversation): string {
   if (conversation.contactName) return conversation.contactName;
   if (conversation.contactNumber) return conversation.contactNumber;
   return 'WhatsApp customer';
-}
-
-function isOwnerCareSender(ownerPhone: string | null, chatId: string): boolean {
-  if (!ownerPhone) return false;
-  const digits = digitsOnly(phoneFromChatId(chatId));
-  return Boolean(digits && digits === digitsOnly(ownerPhone));
 }
 
 async function sendOwnerCareRaw(session: string, chatId: string, text: string): Promise<boolean> {
@@ -833,7 +828,7 @@ export async function handleInboundMessage(sessionName: string, payload: any): P
   if (
     !isGroup &&
     ownerRelayConfig.enabled &&
-    isOwnerCareSender(ownerRelayConfig.ownerWhatsApp, chatId)
+    isOwnerCareSender(ownerRelayConfig.ownerWhatsApp, chatId, payload)
   ) {
     await handleOwnerCareInbound({
       tenant,

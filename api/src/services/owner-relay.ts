@@ -169,3 +169,30 @@ export function ownerNoActiveSessionMessage(): string {
 export function ownerPendingInstructionMessage(): string {
   return 'You have a pending client request above. Reply ACCEPT to start chatting with the client or DECLINE to skip.';
 }
+
+/** True when a WhatsApp webhook sender is the configured private owner/customer-care number. */
+export function isOwnerCareSender(ownerPhone: string | null | undefined, chatId: string, payload?: unknown): boolean {
+  const owner = String(ownerPhone || '').replace(/\D/g, '');
+  if (!owner) return false;
+  const data = (payload && typeof payload === 'object' ? payload : {}) as Record<string, any>;
+  const candidates: unknown[] = [
+    chatId,
+    data.from,
+    data._data?.Info?.SenderAlt,
+    data._data?.Info?.Sender,
+    data._data?.Info?.Chat,
+    data._data?.Info?.RecipientAlt,
+    data._data?.key?.remoteJidAlt,
+    data._data?.key?.participantAlt,
+    data._data?.key?.participantPn,
+    data.participant,
+    data.participantPn,
+    data.senderPn,
+    data._data?.senderPn,
+    data.remoteJidAlt,
+  ];
+  return candidates.some((value) => {
+    if (typeof value !== 'string' || !value) return false;
+    return value.replace(/\D/g, '') === owner;
+  });
+}

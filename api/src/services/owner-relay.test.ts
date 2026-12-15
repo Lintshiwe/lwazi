@@ -3,6 +3,7 @@ import {
   formatOwnerCareRequest,
   formatOwnerPendingReason,
   formatOwnerWaitingReason,
+  isOwnerCareSender,
   isOwnerRequest,
   ownerChatStatus,
   parseOwnerCareCommand,
@@ -47,6 +48,18 @@ describe('owner relay helpers', () => {
     expect(ownerChatStatus(formatOwnerWaitingReason(42))).toBe('waiting');
     expect(ownerChatStatus('Customer asked for refund')).toBe('none');
     expect(ownerChatStatus(null)).toBe('none');
+  });
+
+  it('matches the owner/customer-care sender even when WhatsApp uses a LID chat id', () => {
+    const gowsOwnerPayload = {
+      from: '96044159377446@lid',
+      _data: { Info: { Chat: '96044159377446@lid', Sender: '96044159377446@lid', SenderAlt: '27714513588@s.whatsapp.net' } },
+    };
+    expect(isOwnerCareSender('27714513588', '96044159377446@lid', gowsOwnerPayload)).toBe(true);
+    expect(isOwnerCareSender('27714513588', '30356896002281@lid', { from: '30356896002281@lid' })).toBe(false);
+    expect(isOwnerCareSender('27714513588', '27714513588@c.us')).toBe(true);
+    expect(isOwnerCareSender('27714513588', '96044159377446@lid')).toBe(false);
+    expect(isOwnerCareSender(null, '27714513588@c.us')).toBe(false);
   });
 
   it('parses owner/customer-care WhatsApp commands', () => {
