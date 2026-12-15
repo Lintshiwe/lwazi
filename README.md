@@ -54,7 +54,10 @@ Licensed under the [MIT License](./LICENSE).
 - **Multiple images in one reply**: when a customer asks for all photos, a catalogue or the
   full range, the AI returns a list of matching media ids and Lwazi sends every image or video
   as a separate WhatsApp message (with each asset's caption), followed by the text and
-  clickable follow-up options. Single-image requests still attach one media item.
+  clickable follow-up options. Logos, founder portraits and brand-story assets are never sent
+  for product requests unless the customer explicitly asks for the logo or founder, and a
+  specific product request (for example bath bombs) is narrowed to matching product media.
+  Single-image requests still attach one media item.
 - **Tappable buttons more often**: the AI is prompted to include 2-3 short follow-up buttons on
   almost every reply. Up to three become native WhatsApp quick-reply buttons on supporting
   engines and 4-12 become a clickable poll, with a numbered menu as the final fallback.
