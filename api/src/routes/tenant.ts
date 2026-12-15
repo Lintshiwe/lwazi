@@ -30,6 +30,8 @@ const updateTenantSchema = z.object({
 const updateSettingsSchema = z.object({
   aiEnabled: z.boolean().optional(),
   handoffEnabled: z.boolean().optional(),
+  groupsEnabled: z.boolean().optional(),
+  labelsEnabled: z.boolean().optional(),
   nvidiaApiKey: z.string().trim().min(8).max(200).optional(),
   clearNvidiaKey: z.boolean().optional(),
   nvidiaModel: z.string().trim().min(1).max(120).optional(),
@@ -98,6 +100,8 @@ export async function tenantRoutes(app: FastifyInstance): Promise<void> {
     const data: Record<string, unknown> = {};
     if (input.aiEnabled !== undefined) data.aiEnabled = input.aiEnabled;
     if (input.handoffEnabled !== undefined) data.handoffEnabled = input.handoffEnabled;
+    if (input.groupsEnabled !== undefined) data.groupsEnabled = input.groupsEnabled;
+    if (input.labelsEnabled !== undefined) data.labelsEnabled = input.labelsEnabled;
     if (input.nvidiaModel !== undefined) data.nvidiaModel = input.nvidiaModel;
     if (input.welcomeMessage !== undefined) data.welcomeMessage = input.welcomeMessage || null;
     if (input.welcomeButtons !== undefined) {

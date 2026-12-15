@@ -3,13 +3,14 @@ import { db } from '../db';
 import { mediaAbsoluteUrl } from '../config';
 import { normalizeButtons, type MenuButton } from './menu';
 import { supportsNativeButtons, waha } from './waha';
+import { previewForType } from './wa-extras';
 
 export interface OutboundMedia {
   mediaId?: string;
   url: string; // relative /uploads/...
   mimetype: string;
   filename: string;
-  kind: 'image' | 'video';
+  kind: 'image' | 'video' | 'audio' | 'document';
   caption?: string;
 }
 
@@ -26,6 +27,8 @@ export interface SendOutboundParams {
   session: string;
   content: OutboundContent;
   humanize?: boolean;
+  replyTo?: string | null;
+  replyPreview?: string | null;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -79,7 +82,8 @@ export async function deliverInteractive(
   session: string,
   chatId: string,
   body: string,
-  buttonsInput: MenuButton[]
+  buttonsInput: MenuButton[],
+  replyTo?: string | null
 ): Promise<InteractiveResult> {
   const buttons = normalizeButtons(buttonsInput);
   if (buttons.length === 0) throw new Error('No interactive options supplied');
@@ -108,7 +112,7 @@ export async function deliverInteractive(
     '',
     'Reply with the number of your choice.',
   ].filter((line, index) => line !== '' || index > 0);
-  const response = await waha.sendText(session, chatId, lines.join('\n').trim());
+  const response = await waha.sendText(session, chatId, lines.join('\n').trim(), replyTo || undefined);
   return { kind: 'menu', response, meta: { options: buttons, fallback: true } };
 }
 
@@ -121,6 +125,7 @@ async function recordOutbound(params: {
   mediaId?: string;
   wahaMessageId?: string | null;
   meta?: Record<string, unknown>;
+  ack?: string | null;
 }): Promise<Message> {
   const message = await db.message.create({
     data: {
@@ -133,12 +138,12 @@ async function recordOutbound(params: {
       mediaId: params.mediaId || null,
       wahaMessageId: params.wahaMessageId || null,
       meta: params.meta ? JSON.stringify(params.meta) : null,
+      ack: params.ack === undefined ? 'SERVER' : params.ack,
+      ackUpdatedAt: params.ack === null ? null : new Date(),
     },
   });
 
-  const preview =
-    params.body?.trim().slice(0, 160) ||
-    (params.type === 'image' ? 'Photo' : params.type === 'video' ? 'Video' : 'Menu');
+  const preview = previewForType(params.type, params.body);
   await db.conversation
     .update({
       where: { id: params.conversationId },
@@ -158,8 +163,17 @@ async function setPendingMenu(conversationId: string, buttons: MenuButton[]): Pr
     .catch(() => undefined);
 }
 
+function replyMeta(replyTo?: string | null, replyPreview?: string | null): Record<string, unknown> {
+  if (!replyTo) return {};
+  return {
+    replyTo,
+    ...(replyPreview ? { replyPreview: replyPreview.slice(0, 240) } : {}),
+  };
+}
+
 /**
- * Send text, image, video and/or quick-reply buttons in a humanised sequence:
+ * Send text, media (image, video, voice note, document) and/or quick-reply buttons
+ * in a humanised sequence:
  * sendSeen -> startTyping -> random 1.2-2.5s delay -> send -> stopTyping.
  * Every outbound message is persisted for the tenant inbox.
  */
@@ -169,6 +183,8 @@ export async function sendOutbound(params: SendOutboundParams): Promise<Message[
   const media = params.content.media || null;
   const buttons = normalizeButtons(params.content.buttons);
   const humanize = params.humanize !== false;
+  const replyTo = params.replyTo || null;
+  const reply = replyMeta(replyTo, params.replyPreview);
 
   if (!text && !media && buttons.length === 0) {
     throw new Error('Nothing to send');
@@ -188,24 +204,55 @@ export async function sendOutbound(params: SendOutboundParams): Promise<Message[
         mimetype: media.mimetype,
         filename: media.filename,
       };
-      const caption = text || media.caption || undefined;
-      const response =
-        media.kind === 'video'
-          ? await waha.sendVideo(session, chatId, file, caption, true)
-          : await waha.sendImage(session, chatId, file, caption);
 
-      created.push(
-        await recordOutbound({
-          tenantId,
-          conversationId,
-          type: media.kind,
-          body: caption,
-          mediaUrl: media.url,
-          mediaId: media.mediaId,
-          wahaMessageId: extractWahaMessageId(response),
-          meta: { mimetype: media.mimetype, filename: media.filename },
-        })
-      );
+      if (media.kind === 'audio') {
+        const response = await waha.sendVoice(session, chatId, file, replyTo || undefined);
+        created.push(
+          await recordOutbound({
+            tenantId,
+            conversationId,
+            type: 'audio',
+            mediaUrl: media.url,
+            mediaId: media.mediaId,
+            wahaMessageId: extractWahaMessageId(response),
+            meta: { mimetype: media.mimetype, filename: media.filename, ...reply },
+          })
+        );
+        if (text) {
+          const followUp = await waha.sendText(session, chatId, text, replyTo || undefined);
+          created.push(
+            await recordOutbound({
+              tenantId,
+              conversationId,
+              type: 'text',
+              body: text,
+              wahaMessageId: extractWahaMessageId(followUp),
+              meta: { ...reply },
+            })
+          );
+        }
+      } else {
+        const caption = text || media.caption || undefined;
+        const response =
+          media.kind === 'video'
+            ? await waha.sendVideo(session, chatId, file, caption, true, replyTo || undefined)
+            : media.kind === 'document'
+              ? await waha.sendFile(session, chatId, file, caption, replyTo || undefined)
+              : await waha.sendImage(session, chatId, file, caption, replyTo || undefined);
+
+        created.push(
+          await recordOutbound({
+            tenantId,
+            conversationId,
+            type: media.kind,
+            body: caption,
+            mediaUrl: media.url,
+            mediaId: media.mediaId,
+            wahaMessageId: extractWahaMessageId(response),
+            meta: { mimetype: media.mimetype, filename: media.filename, ...reply },
+          })
+        );
+      }
 
       if (buttons.length > 0) {
         const followUp = 'Choose an option below.';
@@ -227,7 +274,7 @@ export async function sendOutbound(params: SendOutboundParams): Promise<Message[
 
     if (buttons.length > 0) {
       const body = text || 'Choose an option:';
-      const interactive = await deliverInteractive(session, chatId, body, buttons);
+      const interactive = await deliverInteractive(session, chatId, body, buttons, replyTo);
       await setPendingMenu(conversationId, buttons);
       created.push(
         await recordOutbound({
@@ -236,13 +283,13 @@ export async function sendOutbound(params: SendOutboundParams): Promise<Message[
           type: interactive.kind === 'buttons' ? 'buttons' : 'menu',
           body,
           wahaMessageId: extractWahaMessageId(interactive.response),
-          meta: { ...interactive.meta, originalKind: interactive.kind },
+          meta: { ...interactive.meta, originalKind: interactive.kind, ...reply },
         })
       );
       return created;
     }
 
-    const response = await waha.sendText(session, chatId, text);
+    const response = await waha.sendText(session, chatId, text, replyTo || undefined);
     created.push(
       await recordOutbound({
         tenantId,
@@ -250,6 +297,7 @@ export async function sendOutbound(params: SendOutboundParams): Promise<Message[
         type: 'text',
         body: text,
         wahaMessageId: extractWahaMessageId(response),
+        meta: { ...reply },
       })
     );
     return created;
@@ -257,5 +305,110 @@ export async function sendOutbound(params: SendOutboundParams): Promise<Message[
     if (humanize) {
       await safeStep('stopTyping', () => waha.stopTyping(session, chatId));
     }
+  }
+}
+
+export interface StructuredOutboundParams {
+  tenantId: string;
+  conversationId: string;
+  chatId: string;
+  session: string;
+  humanize?: boolean;
+  replyTo?: string | null;
+  replyPreview?: string | null;
+}
+
+export async function sendLocationOutbound(
+  params: StructuredOutboundParams & {
+    latitude: number;
+    longitude: number;
+    title?: string;
+    address?: string;
+  }
+): Promise<Message[]> {
+  const { tenantId, conversationId, chatId, session } = params;
+  const humanize = params.humanize !== false;
+  if (humanize) {
+    await safeStep('sendSeen', () => waha.sendSeen(session, chatId));
+    await safeStep('startTyping', () => waha.startTyping(session, chatId));
+    await sleep(typingDelayMs());
+  }
+  try {
+    const response = await waha.sendLocation(
+      session,
+      chatId,
+      {
+        latitude: params.latitude,
+        longitude: params.longitude,
+        title: params.title,
+        address: params.address,
+      },
+      params.replyTo || undefined
+    );
+    return [
+      await recordOutbound({
+        tenantId,
+        conversationId,
+        type: 'location',
+        body: params.title || params.address || 'Location',
+        wahaMessageId: extractWahaMessageId(response),
+        meta: {
+          latitude: params.latitude,
+          longitude: params.longitude,
+          title: params.title || null,
+          address: params.address || null,
+          ...replyMeta(params.replyTo, params.replyPreview),
+        },
+      }),
+    ];
+  } finally {
+    if (humanize) await safeStep('stopTyping', () => waha.stopTyping(session, chatId));
+  }
+}
+
+export async function sendContactOutbound(
+  params: StructuredOutboundParams & {
+    contactName: string;
+    contactPhone: string;
+    contactOrg?: string;
+  }
+): Promise<Message[]> {
+  const { tenantId, conversationId, chatId, session } = params;
+  const humanize = params.humanize !== false;
+  if (humanize) {
+    await safeStep('sendSeen', () => waha.sendSeen(session, chatId));
+    await safeStep('startTyping', () => waha.startTyping(session, chatId));
+    await sleep(typingDelayMs());
+  }
+  try {
+    const response = await waha.sendContacts(
+      session,
+      chatId,
+      [
+        {
+          fullName: params.contactName,
+          phoneNumber: params.contactPhone,
+          organization: params.contactOrg,
+        },
+      ],
+      params.replyTo || undefined
+    );
+    return [
+      await recordOutbound({
+        tenantId,
+        conversationId,
+        type: 'contact',
+        body: params.contactName,
+        wahaMessageId: extractWahaMessageId(response),
+        meta: {
+          fullName: params.contactName,
+          phoneNumber: params.contactPhone,
+          organization: params.contactOrg || null,
+          ...replyMeta(params.replyTo, params.replyPreview),
+        },
+      }),
+    ];
+  } finally {
+    if (humanize) await safeStep('stopTyping', () => waha.stopTyping(session, chatId));
   }
 }

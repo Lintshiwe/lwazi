@@ -27,9 +27,15 @@ Licensed under the [MIT License](./LICENSE).
 - **Connect button starts the session**: clicking **Connect WhatsApp** in the dashboard or
   onboarding wizard creates/starts that tenant's WAHA session (`tenant_<id>`) and renders the
   live QR code with automatic refresh.
-- **Rich WhatsApp replies**: text, images (JPEG/PNG/WebP), videos (MP4), and quick-reply
-  buttons. Engines without native buttons automatically fall back to a WAHA poll, then to a
-  numbered text menu. Button taps, poll votes and numeric replies are all handled.
+- **Rich WhatsApp replies**: text, images (JPEG/PNG/WebP), videos (MP4), voice notes
+  (OGG/OPUS/MP3/M4A/WAV, converted by WAHA), documents (PDF, Office, CSV, TXT, ZIP), location
+  pins, contact cards, and quick-reply buttons. Engines without native buttons automatically
+  fall back to a WAHA poll, then to a numbered text menu. Button taps, poll votes and numeric
+  replies are all handled.
+- **Conversation extras**: quoted replies, emoji reactions on messages, read receipts
+  (`message.ack`), contact/number validation before starting a chat, chat history import from
+  WAHA, lead statuses mirrored to WhatsApp labels (`Lwazi: New`, `Lwazi: Contacted`,
+  `Lwazi: Won`, `Lwazi: Lost`), and optional support for business WhatsApp groups.
 - **Humanised delivery (anti-ban)**: inbound-only replies with `sendSeen` → `startTyping` →
   random 1.2-2.5 s delay → send → `stopTyping`.
 - **RAG without a vector database**: the tenant's FAQs, pricing, services, hours and policies
@@ -37,8 +43,10 @@ Licensed under the [MIT License](./LICENSE).
   returns strict JSON with reply, buttons, optional media and handoff/lead-capture signals.
 - **Human handoff**: frustration, complaints, or questions outside the knowledge base trigger
   a "Talk to a Human" button, pause the AI for that chat and flag it in the inbox.
-- **Live inbox**: real-time conversations per tenant, manual replies with text/photo/video/
-  buttons, pause/resume AI per chat, capture leads.
+- **Live inbox**: real-time conversations per tenant, manual replies with text, photo, video,
+  voice note, document, buttons, location or contact card, quoted replies, message reactions,
+  read receipt ticks, number-validated new chats, history import, pause/resume AI per chat,
+  group badges and lead capture.
 - **Leads pipeline**: AI-captured and manual leads, status tracking (`new → contacted → won /
   lost`), one-click CSV export.
 - **Multi-tenant isolation**: every query is scoped by `tenantId`; each workspace has its own
@@ -104,7 +112,7 @@ This diagram shows the production deployment as one Docker Compose stack on a si
 
 - **Public entry point:** the browser dashboard talks to the `whatsapp-web` nginx container over HTTPS on port 80. nginx serves the React single-page app and proxies `/api/*` and `/uploads/*` to the API.
 - **Application tier:** `whatsapp-api` is the Fastify 5 + Prisma service. It owns tenant auth, all `/api` routes, the bot engine, NVIDIA NIM calls, humanized delivery and tenant isolation. Its build is shown as three cards: HTTP routes, core services and data access.
-- **WhatsApp gateway:** `whatsapp-waha` runs the WAHA GOWS engine. The API calls it over REST with `X-Api-Key`; WAHA calls back to the API with `message`, `session.status` and `poll.vote` webhooks protected by `X-Webhook-Secret`. WAHA also holds the live WebSocket connection to WhatsApp (Meta) on behalf of each linked phone number.
+- **WhatsApp gateway:** `whatsapp-waha` runs the WAHA GOWS engine. The API calls it over REST with `X-Api-Key`; WAHA calls back to the API with `message`, `session.status`, `poll.vote`, `message.ack` and `message.reaction` webhooks protected by `X-Webhook-Secret`. WAHA also holds the live WebSocket connection to WhatsApp (Meta) on behalf of each linked phone number.
 - **Persistence:** `./data` holds the SQLite database (or PostgreSQL when configured), `./uploads` stores tenant media served under `/uploads/<tenantId>/`, and `./.sessions` keeps WAHA session credentials so linked numbers survive restarts.
 - **External services:** customers chat with the business through WhatsApp, and the API sends retrieval-augmented prompts over HTTPS to `integrate.api.nvidia.com/v1` and receives structured JSON replies.
 
@@ -375,21 +383,29 @@ and run `./setup.sh`. The API + web + WAHA GOWS stack idles at roughly 350-550 M
   1. Business profile, timezone (SAST by default) and weekly operating hours.
   2. WhatsApp connection: WAHA session is started automatically and the QR code is shown.
   3. Knowledge base + media library: add FAQs, pricing, services, hours, policies; upload
-     JPEG/PNG/WebP images and MP4 videos with trigger tags.
+     images, videos, voice notes and documents with trigger tags.
   4. AI & welcome menu: choose an industry template, select a model, paste an NVIDIA key (or
      use the platform key), customise the welcome message and up to three buttons.
 - **Dashboard**: stats (conversations, inbound today, leads, handoffs), connection panel with
   live QR, setup checklist, recent conversations and AI status.
-- **Inbox**: tenant conversations, live polling, message bubbles with media, manual replies
-  as text or uploaded media or up to three buttons, per-chat AI pause/resume, handoff flags,
-  and a **Save lead** action. Manual replies pause the AI for that chat automatically.
+- **Inbox**: tenant conversations, live polling, message bubbles with media (photos, videos,
+  audio player, document links, location pins, contact cards), manual replies as text, photo,
+  video, voice note, document, up to three buttons, location or contact card. Any message can be
+  quoted or reacted to. Outbound bubbles show read receipt ticks (pending, sent, delivered, read,
+  error). The header offers **Import history** (pulls recent chats and messages from WAHA with
+  deduplication) and **New chat** (checks the phone number on WhatsApp first). Each chat has AI
+  pause/resume, handoff flags, a group badge for business groups, and a **Save lead** action.
+  Manual replies pause the AI for that chat automatically.
 - **Knowledge**: searchable, editable entries (`faq`, `pricing`, `service`, `hours`, `policy`)
   with tags used by the AI.
-- **Media**: upload/copy URL/delete images and videos with captions and tags. Images can be
-  attached by the AI or sent manually.
+- **Media**: upload/copy URL/delete images, videos, voice notes and documents with captions and
+  tags. Media can be attached by the AI or sent manually from the inbox.
 - **Leads**: filter by status, search, add/edit, change status inline, delete, export CSV.
-- **Settings**: business profile and hours, WhatsApp session details, AI toggles/key/model,
-  welcome menu editor, industry templates, and sign-out.
+  Changing a lead status also syncs the matching `Lwazi: <Status>` WhatsApp label onto the
+  linked chat when the session is connected and labels are enabled (other labels are kept).
+- **Settings**: business profile and hours, WhatsApp session details, group support and lead
+  label sync toggles, business group list/create tool, AI toggles/key/model, welcome menu
+  editor, industry templates, and sign-out.
 
 ---
 
@@ -405,7 +421,7 @@ All endpoints are prefixed with `/api`. Authenticated endpoints expect
 | `GET` | `/health` | Liveness/DB check, engine and whether a platform NVIDIA key is configured. |
 | `POST` | `/auth/register` | `{ email, password, businessName, ownerName?, phone? }` → `{ token, tenant }`. |
 | `POST` | `/auth/login` | `{ email, password }` → `{ token, tenant }`. |
-| `POST` | `/webhooks/waha` | WAHA events (`message`, `session.status`, `poll.vote`). Requires `X-Webhook-Secret`. |
+| `POST` | `/webhooks/waha` | WAHA events (`message`, `session.status`, `poll.vote`, `message.ack`, `message.reaction`). Requires `X-Webhook-Secret`. |
 
 ### Auth & tenant
 
@@ -415,7 +431,7 @@ All endpoints are prefixed with `/api`. Authenticated endpoints expect
 | `POST` | `/auth/logout` | Stateless acknowledgement. |
 | `GET` | `/tenant` | Tenant profile. |
 | `PUT` | `/tenant` | Update business profile, timezone, industry, operating hours, onboarding flags. |
-| `PUT` | `/tenant/settings` | Update `aiEnabled`, `handoffEnabled`, `nvidiaApiKey`, `clearNvidiaKey`, `nvidiaModel`, `welcomeMessage`, `welcomeButtons`. |
+| `PUT` | `/tenant/settings` | Update `aiEnabled`, `handoffEnabled`, `groupsEnabled`, `labelsEnabled`, `nvidiaApiKey`, `clearNvidiaKey`, `nvidiaModel`, `welcomeMessage`, `welcomeButtons`. |
 | `GET` | `/ai/models` | Available models, default, platform-key availability and selected model. |
 | `GET` | `/templates` | Industry starter templates. |
 | `POST` | `/tenant/templates/:key/apply` | Apply template knowledge + welcome menu (`salon`, `trades`, `takeaway`, `retail`). |
@@ -429,6 +445,7 @@ All endpoints are prefixed with `/api`. Authenticated endpoints expect
 | `GET` | `/waha/qr` | QR data URL while status is `SCAN_QR_CODE`. |
 | `POST` | `/waha/restart` | Restart the WAHA session (new QR if needed). |
 | `POST` | `/waha/disconnect` | Log out and delete the WAHA session. |
+| `GET` / `POST` | `/waha/groups` | List WhatsApp groups on the linked account / create a group after validating every participant number. Requires a `WORKING` session. |
 
 ### Knowledge, media, inbox, leads
 
@@ -436,12 +453,16 @@ All endpoints are prefixed with `/api`. Authenticated endpoints expect
 | --- | --- | --- |
 | `GET` / `POST` | `/knowledge` | List / create knowledge entries. Fields: `type`, `title`, `content`, `tags?`. |
 | `PUT` / `DELETE` | `/knowledge/:id` | Update / delete a tenant-scoped entry. |
-| `GET` / `POST` | `/media` | List assets / upload multipart (`file`, `caption?`, `tags?`). JPEG/PNG/WebP/MP4. |
+| `GET` / `POST` | `/media` | List assets / upload multipart (`file`, `caption?`, `tags?`). Images (JPEG/PNG/WebP), video (MP4), audio (OGG/OPUS/MP3/M4A/AAC/WAV/WEBM) and documents (PDF, Office, CSV, TXT, ZIP). |
 | `DELETE` | `/media/:id` | Delete asset and file. |
-| `GET` | `/inbox/conversations?q=` | List tenant conversations (search) with total unread count. |
+| `GET` | `/inbox/conversations?q=` | List tenant conversations (search) with total unread count, including `isGroup`. |
+| `POST` | `/inbox/validate-number` | `{ phone }` checks a number on WhatsApp via WAHA (`numberExists`, `chatId`, `pn`). Requires a `WORKING` session. |
+| `POST` | `/inbox/conversations` | `{ phone, name? }` validates the number on WhatsApp then creates/opens the chat. |
+| `POST` | `/inbox/import` | `{ limitChats?, limitMessages? }` imports recent WAHA chats and messages (defaults 20 chats x 50 messages, deduplicated). |
+| `POST` | `/inbox/conversations/:id/reactions` | `{ messageId, emoji }` sends a reaction (`emoji: ""` removes it). |
 | `GET` | `/inbox/conversations/:id` | Conversation + last 200 messages (marks read, returns `{ conversation, messages }`). |
 | `POST` | `/inbox/conversations/:id/read` | Mark read. |
-| `POST` | `/inbox/conversations/:id/reply` | Manual reply: `{ type: 'text' \| 'image' \| 'video' \| 'buttons', text?, mediaId?, buttons? }`; pauses AI for the chat. |
+| `POST` | `/inbox/conversations/:id/reply` | Manual reply: `{ type: 'text' \| 'image' \| 'video' \| 'audio' \| 'document' \| 'buttons' \| 'location' \| 'contact', text?, mediaId?, buttons?, replyTo?, latitude?, longitude?, title?, address?, contactName?, contactPhone?, contactOrg? }`; pauses AI for the chat. |
 | `PATCH` | `/inbox/conversations/:id/ai` | `{ paused: boolean }`; resuming clears handoff. |
 | `GET` / `POST` | `/leads` | List (`?status=&q=`) / create lead. |
 | `PATCH` / `DELETE` | `/leads/:id` | Update status/details / delete. |
@@ -474,6 +495,8 @@ curl -X POST http://localhost:3000/api/webhooks/waha \
 ```json
 { "event": "session.status", "session": "tenant_<id>", "payload": { "status": "WORKING" } }
 ```
+
+`message.ack` payloads include `payload.id`, `payload.ack` and `payload.ackName` (ERROR -1, PENDING 0, SERVER 1, DEVICE 2, READ 3, PLAYED 4). `message.reaction` payloads include `payload.from`, `payload.participant` and `payload.reaction.{ text, messageId }`. In a group chat the chat id ends with `@g.us`, the sender is `payload.participant`, and messages are processed only when group support is enabled in Settings.
 
 `poll.vote` payloads include `payload.vote.from` and `payload.vote.selectedOptions`.
 
@@ -577,6 +600,7 @@ cd web && npm run build
 - Additional channels (Instagram DM, Telegram) through the same inbox.
 - Per-tenant team members and roles.
 - Optional vector search (pgvector/Qdrant) for very large knowledge bases.
+- AI-generated voice notes, location replies and automatic message translation.
 
 ---
 

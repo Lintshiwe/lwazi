@@ -49,6 +49,8 @@ model TenantSettings {
   welcomeMessage  String?
   welcomeButtons  String? // JSON array [{ id, text }]
   handoffEnabled  Boolean  @default(true)
+  groupsEnabled   Boolean  @default(false)
+  labelsEnabled   Boolean  @default(true)
   updatedAt       DateTime @updatedAt
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -78,7 +80,7 @@ model MediaAsset {
   filename     String
   originalName String
   mimetype     String
-  kind         String // image | video
+  kind         String // image | video | audio | document
   size         Int
   caption      String?
   tags         String?
@@ -102,6 +104,7 @@ model Conversation {
   handoffReason      String?
   unread             Int      @default(0)
   pendingMenu        String? // JSON [{ id, text }] for numbered/poll fallback
+  isGroup            Boolean  @default(false)
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
@@ -118,12 +121,15 @@ model Message {
   tenantId       String
   conversationId String
   direction      String // in | out
-  type           String   // text | image | video | buttons | poll | menu | system | interactive
+  type           String   // text | image | video | audio | document | location | contact | buttons | poll | menu | system | interactive
   body           String?
   mediaUrl       String?
   mediaId        String?
   wahaMessageId  String?
-  meta           String? // JSON: button labels, poll options, menu map, raw error
+  meta           String? // JSON: button labels, poll options, menu map, raw error, reply/location/contact
+  ack            String? // PENDING | SERVER | DEVICE | READ | PLAYED | ERROR
+  ackUpdatedAt   DateTime?
+  reactions      String? // JSON [{ emoji, from, fromMe }]
   createdAt      DateTime @default(now())
 
   tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)

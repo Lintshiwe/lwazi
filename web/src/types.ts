@@ -20,6 +20,8 @@ export interface TenantSettings {
   welcomeMessage: string | null;
   welcomeButtons: Button[];
   handoffEnabled: boolean;
+  groupsEnabled: boolean;
+  labelsEnabled: boolean;
 }
 
 export interface Tenant {
@@ -55,7 +57,7 @@ export interface MediaAsset {
   filename: string;
   originalName: string;
   mimetype: string;
-  kind: 'image' | 'video';
+  kind: 'image' | 'video' | 'audio' | 'document';
   size: number;
   caption: string | null;
   tags: string;
@@ -75,6 +77,7 @@ export interface Conversation {
   handoffReason: string | null;
   unread: number;
   pendingMenu: string | null;
+  isGroup: boolean;
   createdAt: string;
   updatedAt: string;
   leads?: Lead[];
@@ -91,6 +94,9 @@ export interface Message {
   mediaId: string | null;
   wahaMessageId: string | null;
   meta: string | null;
+  ack: string | null;
+  ackUpdatedAt?: string | null;
+  reactions: string | null;
   createdAt: string;
 }
 

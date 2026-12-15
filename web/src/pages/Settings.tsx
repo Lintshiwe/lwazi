@@ -9,9 +9,13 @@ import {
   LogOut,
   MessageCircle,
   MessageSquareText,
+  Plus,
+  RefreshCw,
   Save,
   Sparkles,
+  Tags,
   UserRound,
+  Users,
 } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../context';
@@ -29,6 +33,7 @@ import {
   Card,
   Field,
   Input,
+  Modal,
   PageHeader,
   Select,
   Spinner,
@@ -91,12 +96,7 @@ export function SettingsPage() {
       </div>
 
       {section === 'business' && <BusinessSection tenant={tenant} onTenant={setTenant} />}
-      {section === 'whatsapp' && <WhatsAppSection tenant={tenant} onStatus={(status) => {
-        setTenant({
-          ...tenant,
-          settings: { ...tenant.settings, wahaStatus: status },
-        });
-      }} />}
+      {section === 'whatsapp' && <WhatsAppSection tenant={tenant} onTenant={setTenant} />}
       {section === 'ai' && <AiSection tenant={tenant} onTenant={setTenant} />}
       {section === 'welcome' && <WelcomeSection tenant={tenant} onTenant={setTenant} />}
       {section === 'templates' && (
@@ -281,43 +281,277 @@ function BusinessSection({
 
 function WhatsAppSection({
   tenant,
-  onStatus,
+  onTenant,
 }: {
   tenant: Tenant;
-  onStatus: (status: string) => void;
+  onTenant: (tenant: Tenant) => void;
 }) {
+  const toast = useToast();
+  const [savingToggle, setSavingToggle] = useState<string | null>(null);
+  const [groups, setGroups] = useState<Array<{ id: string; name: string; participantsCount: number | null }>>([]);
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [groupsError, setGroupsError] = useState('');
+  const [groupsLoaded, setGroupsLoaded] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [groupName, setGroupName] = useState('');
+  const [groupPhones, setGroupPhones] = useState('');
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [createError, setCreateError] = useState('');
+
+  const groupsEnabled = Boolean(tenant.settings.groupsEnabled);
+  const labelsEnabled = tenant.settings.labelsEnabled !== false;
+
+  async function updateSetting(key: 'groupsEnabled' | 'labelsEnabled', value: boolean) {
+    setSavingToggle(key);
+    try {
+      const res = await api<{ tenant: Tenant }>('/tenant/settings', { method: 'PUT', json: { [key]: value } });
+      onTenant(res.tenant);
+      toast(
+        key === 'groupsEnabled'
+          ? value
+            ? 'Group support enabled'
+            : 'Group support disabled'
+          : value
+            ? 'Lead labels sync enabled'
+            : 'Lead labels sync disabled',
+        'success'
+      );
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setSavingToggle(null);
+    }
+  }
+
+  const loadGroups = async () => {
+    setGroupsLoading(true);
+    setGroupsError('');
+    try {
+      const res = await api<{ groups: Array<{ id: string; name: string; participantsCount: number | null }> }>(
+        '/waha/groups'
+      );
+      setGroups(res.groups);
+      setGroupsLoaded(true);
+    } catch (err) {
+      setGroupsError(errorMessage(err));
+      setGroupsLoaded(true);
+    } finally {
+      setGroupsLoading(false);
+    }
+  };
+
+  const openCreateGroup = () => {
+    setGroupName('');
+    setGroupPhones('');
+    setCreateError('');
+    setCreateOpen(true);
+    if (!groupsLoaded && tenant.settings.wahaStatus === 'WORKING') void loadGroups();
+  };
+
+  const createGroup = async () => {
+    if (creatingGroup) return;
+    const phones = groupPhones
+      .split(/[\s,;]+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (!groupName.trim()) {
+      setCreateError('Enter a group name.');
+      return;
+    }
+    if (phones.length === 0) {
+      setCreateError('Add at least one participant phone number with country code.');
+      return;
+    }
+    setCreatingGroup(true);
+    setCreateError('');
+    try {
+      const res = await api<{ ok: boolean; group: { id: string; name: string; participantsCount: number | null } | null }>(
+        '/waha/groups',
+        { method: 'POST', json: { name: groupName.trim(), phones } }
+      );
+      setCreateOpen(false);
+      toast(res.group?.name ? `Group "${res.group.name}" created` : 'WhatsApp group created');
+      void loadGroups();
+    } catch (err) {
+      setCreateError(errorMessage(err));
+    } finally {
+      setCreatingGroup(false);
+    }
+  };
+
   return (
-    <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
-      <ConnectPanel onStatusChange={onStatus} />
+    <div className="space-y-5">
+      <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
+        <ConnectPanel
+          onStatusChange={(status) => {
+            onTenant({
+              ...tenant,
+              settings: { ...tenant.settings, wahaStatus: status },
+            });
+          }}
+        />
+        <Card>
+          <h2 className="font-display text-2xl text-ink">Session details</h2>
+          <p className="mt-1 text-sm text-muted">
+            Each business gets its own isolated WAHA session. Customers only ever talk to your number.
+          </p>
+          <dl className="mt-5 divide-y divide-line-soft text-sm">
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-muted">Session name</dt>
+              <dd className="font-mono text-xs text-ink">{tenant.settings.wahaSession}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-muted">Connected number</dt>
+              <dd className="font-medium text-ink">{tenant.settings.wahaPhone || '—'}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-muted">Profile name</dt>
+              <dd className="font-medium text-ink">{tenant.settings.wahaPushName || '—'}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-muted">Session timeout</dt>
+              <dd className="font-medium text-ink">Restored automatically</dd>
+            </div>
+          </dl>
+          <div className="mt-5 rounded-2xl bg-paper p-4 text-xs leading-relaxed text-muted">
+            <span className="font-semibold text-ink">Tip:</span> Keep the phone that runs WhatsApp online
+            and connected to the internet. If the session drops, press Restart session — your QR code
+            resets automatically.
+          </div>
+        </Card>
+      </div>
+
       <Card>
-        <h2 className="font-display text-2xl text-ink">Session details</h2>
+        <h2 className="font-display text-2xl text-ink">Groups & lead labels</h2>
         <p className="mt-1 text-sm text-muted">
-          Each business gets its own isolated WAHA session. Customers only ever talk to your number.
+          Let the AI take part in business WhatsApp groups, and mirror lead statuses onto WhatsApp labels so
+          your team can filter chats in the WhatsApp app too.
         </p>
-        <dl className="mt-5 divide-y divide-line-soft text-sm">
-          <div className="flex items-center justify-between gap-4 py-3">
-            <dt className="text-muted">Session name</dt>
-            <dd className="font-mono text-xs text-ink">{tenant.settings.wahaSession}</dd>
+        <div className="mt-5 grid gap-4">
+          <div className="rounded-2xl bg-paper p-4">
+            <Toggle
+              checked={groupsEnabled}
+              disabled={savingToggle === 'groupsEnabled'}
+              onChange={(value) => void updateSetting('groupsEnabled', value)}
+              label="Group support"
+              description="Process messages from business WhatsApp groups and reply in the group. Off by default; direct chats always work."
+            />
           </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <dt className="text-muted">Connected number</dt>
-            <dd className="font-medium text-ink">{tenant.settings.wahaPhone || '—'}</dd>
+          <div className="rounded-2xl bg-paper p-4">
+            <div className="flex items-start gap-3">
+              <Tags className="mt-0.5 h-4 w-4 shrink-0 text-ink-soft" />
+              <div className="flex-1">
+                <Toggle
+                  checked={labelsEnabled}
+                  disabled={savingToggle === 'labelsEnabled'}
+                  onChange={(value) => void updateSetting('labelsEnabled', value)}
+                  label="Sync lead status to WhatsApp labels"
+                  description="Adds labels Lwazi: New, Lwazi: Contacted, Lwazi: Won or Lwazi: Lost to the linked chat when a lead changes status. Other labels are left untouched."
+                />
+              </div>
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <dt className="text-muted">Profile name</dt>
-            <dd className="font-medium text-ink">{tenant.settings.wahaPushName || '—'}</dd>
+        </div>
+
+        <div className="mt-6 border-t border-line-soft pt-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
+                <Users className="h-4 w-4" /> Business groups
+              </h3>
+              <p className="mt-0.5 text-xs text-muted">
+                Lists groups on the connected WhatsApp account. Create a new group from phone numbers that are
+                checked on WhatsApp first.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <UiButton
+                variant="secondary"
+                size="sm"
+                icon={<RefreshCw className="h-3.5 w-3.5" />}
+                loading={groupsLoading}
+                onClick={() => void loadGroups()}
+              >
+                Load groups
+              </UiButton>
+              <UiButton variant="whatsapp" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={openCreateGroup}>
+                New group
+              </UiButton>
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <dt className="text-muted">Session timeout</dt>
-            <dd className="font-medium text-ink">Restored automatically</dd>
-          </div>
-        </dl>
-        <div className="mt-5 rounded-2xl bg-paper p-4 text-xs leading-relaxed text-muted">
-          <span className="font-semibold text-ink">Tip:</span> Keep the phone that runs WhatsApp online
-          and connected to the internet. If the session drops, press Restart session — your QR code
-          resets automatically.
+
+          {groupsError && (
+            <Alert tone="error" className="mt-4">
+              {groupsError}
+            </Alert>
+          )}
+          {!groupsError && groupsLoaded && groups.length === 0 && (
+            <p className="mt-4 rounded-xl border border-dashed border-line bg-paper/60 px-3 py-4 text-xs text-muted">
+              No WhatsApp groups found on this account yet. Use New group to create one.
+            </p>
+          )}
+          {groups.length > 0 && (
+            <ul className="mt-4 divide-y divide-line-soft rounded-xl border border-line">
+              {groups.map((group) => (
+                <li key={group.id} className="flex items-center gap-3 px-3.5 py-2.5 text-sm">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-soft text-brand-dark">
+                    <Users className="h-4 w-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium text-ink">{group.name}</span>
+                    <span className="block truncate font-mono text-[11px] text-muted">{group.id}</span>
+                  </span>
+                  {group.participantsCount !== null && <Badge tone="neutral">{group.participantsCount} members</Badge>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {!groupsLoaded && !groupsLoading && !groupsError && (
+            <p className="mt-4 text-xs text-muted">
+              Press Load groups once your WhatsApp session is connected to see your business groups.
+            </p>
+          )}
         </div>
       </Card>
+
+      <Modal
+        open={createOpen}
+        onClose={() => {
+          if (!creatingGroup) setCreateOpen(false);
+        }}
+        title="New WhatsApp group"
+        description="Every participant number is checked on WhatsApp before the group is created."
+      >
+        <div className="space-y-4">
+          <Field label="Group name">
+            <Input
+              value={groupName}
+              onChange={(event) => setGroupName(event.target.value)}
+              placeholder="e.g. Weekend specials"
+              maxLength={80}
+              disabled={creatingGroup}
+            />
+          </Field>
+          <Field label="Participants" hint="One phone number per line with country code, e.g. +27 82 123 4567. Up to 20.">
+            <Textarea
+              rows={4}
+              value={groupPhones}
+              onChange={(event) => setGroupPhones(event.target.value)}
+              placeholder={'+27 82 123 4567\n+27 83 765 4321'}
+              disabled={creatingGroup}
+            />
+          </Field>
+          {createError && <Alert tone="error">{createError}</Alert>}
+          <div className="flex justify-end gap-2">
+            <UiButton variant="secondary" disabled={creatingGroup} onClick={() => setCreateOpen(false)}>
+              Cancel
+            </UiButton>
+            <UiButton variant="whatsapp" loading={creatingGroup} icon={<Plus className="h-4 w-4" />} onClick={() => void createGroup()}>
+              Create group
+            </UiButton>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

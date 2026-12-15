@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '../db';
 import { requireTenant } from '../lib/context';
 import { HttpError } from '../lib/http';
+import { syncLeadLabel } from '../services/labels';
 
 const leadStatus = z.enum(['new', 'contacted', 'won', 'lost']);
 const leadSource = z.enum(['whatsapp', 'ai', 'manual']);
@@ -111,6 +112,7 @@ export async function leadsRoutes(app: FastifyInstance): Promise<void> {
         source: input.source || 'manual',
       },
     });
+    void syncLeadLabel(tenant.id, lead.conversationId, lead.status);
     return reply.code(201).send({ lead });
   });
 
@@ -145,6 +147,9 @@ export async function leadsRoutes(app: FastifyInstance): Promise<void> {
           : {}),
       },
     });
+    if (input.status !== undefined || input.conversationId !== undefined) {
+      void syncLeadLabel(tenant.id, lead.conversationId, lead.status);
+    }
     return { lead };
   });
 

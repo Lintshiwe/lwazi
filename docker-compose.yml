@@ -14,7 +14,7 @@ services:
       WHATSAPP_SWAGGER_ENABLED: "false"
       # Global webhook -> backend API on the internal Docker network
       WHATSAPP_HOOK_URL: http://api:3000/api/webhooks/waha
-      WHATSAPP_HOOK_EVENTS: message,session.status,poll.vote
+      WHATSAPP_HOOK_EVENTS: message,session.status,poll.vote,message.ack,message.reaction
       WHATSAPP_HOOK_CUSTOM_HEADERS: X-Webhook-Secret:${WAHA_WEBHOOK_SECRET:-}
       WHATSAPP_HOOK_RETRIES_POLICY: linear
       WHATSAPP_HOOK_RETRIES_DELAY_SECONDS: "2"

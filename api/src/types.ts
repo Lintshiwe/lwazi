@@ -39,6 +39,8 @@ export interface PublicSettings {
   welcomeMessage: string | null;
   welcomeButtons: Array<{ id: string; text: string }>;
   handoffEnabled: boolean;
+  groupsEnabled: boolean;
+  labelsEnabled: boolean;
 }
 
 export function publicSettings(settings: TenantSettings): PublicSettings {
@@ -53,6 +55,8 @@ export function publicSettings(settings: TenantSettings): PublicSettings {
     welcomeMessage: settings.welcomeMessage,
     welcomeButtons: parseJson<Array<{ id: string; text: string }>>(settings.welcomeButtons, []),
     handoffEnabled: settings.handoffEnabled,
+    groupsEnabled: settings.groupsEnabled,
+    labelsEnabled: settings.labelsEnabled,
   };
 }
 
@@ -76,11 +80,11 @@ export function publicTenant(tenant: Tenant, settings: TenantSettings) {
   };
 }
 
-export function chatIsSupported(chatId: string | undefined | null): boolean {
+export function chatIsSupported(chatId: string | undefined | null, allowGroups = false): boolean {
   if (!chatId) return false;
   if (chatId === 'status@broadcast') return false;
   if (chatId.endsWith('@broadcast')) return false;
-  if (chatId.endsWith('@g.us')) return false;
+  if (chatId.endsWith('@g.us') && !allowGroups) return false;
   return true;
 }
 

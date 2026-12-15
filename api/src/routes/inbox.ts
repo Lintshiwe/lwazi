@@ -3,11 +3,22 @@ import { z } from 'zod';
 import { db } from '../db';
 import { requireTenant } from '../lib/context';
 import { HttpError } from '../lib/http';
-import { sendOutbound, type OutboundContent } from '../services/delivery';
+import { refreshSessionState } from '../services/bot';
+import {
+  sendContactOutbound,
+  sendLocationOutbound,
+  sendOutbound,
+  type OutboundContent,
+} from '../services/delivery';
+import { importChatHistory } from '../services/import';
 import { normalizeButtons } from '../services/menu';
+import { waha } from '../services/waha';
+import { normalizePhoneInput } from '../services/wa-extras';
 
 const replySchema = z.object({
-  type: z.enum(['text', 'image', 'video', 'buttons']).default('text'),
+  type: z
+    .enum(['text', 'image', 'video', 'audio', 'document', 'buttons', 'location', 'contact'])
+    .default('text'),
   text: z.string().trim().max(4000).optional(),
   mediaId: z.string().trim().min(1).optional(),
   buttons: z
@@ -19,11 +30,46 @@ const replySchema = z.object({
     )
     .max(3)
     .optional(),
+  replyTo: z.string().trim().max(400).optional(),
+  latitude: z.number().min(-90).max(90).optional(),
+  longitude: z.number().min(-180).max(180).optional(),
+  title: z.string().trim().max(200).optional(),
+  address: z.string().trim().max(300).optional(),
+  contactName: z.string().trim().max(120).optional(),
+  contactPhone: z.string().trim().max(40).optional(),
+  contactOrg: z.string().trim().max(120).optional(),
 });
 
 const aiToggleSchema = z.object({ paused: z.boolean() });
+const phoneSchema = z.object({ phone: z.string().trim().min(3).max(40) });
+const newConversationSchema = z.object({
+  phone: z.string().trim().min(3).max(40),
+  name: z.string().trim().max(120).optional(),
+});
+const reactionSchema = z.object({
+  messageId: z.string().trim().min(1),
+  emoji: z.string().trim().max(24),
+});
+const importSchema = z.object({
+  limitChats: z.number().int().min(1).max(50).optional(),
+  limitMessages: z.number().int().min(1).max(100).optional(),
+});
+
+interface StoredReaction {
+  emoji: string;
+  from: string;
+  fromMe?: boolean;
+}
 
 export async function inboxRoutes(app: FastifyInstance): Promise<void> {
+  async function requireWorkingSession(tenantId: string, settings: Parameters<typeof refreshSessionState>[1]) {
+    const state = await refreshSessionState(tenantId, settings);
+    if (state.status !== 'WORKING') {
+      throw new HttpError(409, 'Connect your WhatsApp session before using this feature');
+    }
+    return state;
+  }
+
   app.get('/inbox/conversations', { preHandler: app.authenticate }, async (request) => {
     const { tenant } = await requireTenant(request);
     const query = request.query as { q?: string };
@@ -53,6 +99,76 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
     });
 
     return { conversations, unread: unread._sum.unread || 0 };
+  });
+
+  /** Check whether a phone number is on WhatsApp before starting a chat. */
+  app.post('/inbox/validate-number', { preHandler: app.authenticate }, async (request) => {
+    const input = phoneSchema.parse(request.body || {});
+    const { tenant, settings } = await requireTenant(request);
+    const phone = normalizePhoneInput(input.phone);
+    if (!phone) throw new HttpError(400, 'Enter a valid phone number with country code, e.g. +27 82 123 4567');
+
+    await requireWorkingSession(tenant.id, settings);
+    const result = await waha.checkNumberExists(settings.wahaSession, phone);
+    return {
+      phone,
+      numberExists: Boolean(result.numberExists),
+      chatId: result.chatId || null,
+      pn: result.pn || null,
+    };
+  });
+
+  /** Start a new conversation after validating the number with WhatsApp. */
+  app.post('/inbox/conversations', { preHandler: app.authenticate }, async (request, reply) => {
+    const input = newConversationSchema.parse(request.body || {});
+    const { tenant, settings } = await requireTenant(request);
+    const phone = normalizePhoneInput(input.phone);
+    if (!phone) throw new HttpError(400, 'Enter a valid phone number with country code, e.g. +27 82 123 4567');
+
+    await requireWorkingSession(tenant.id, settings);
+    const result = await waha.checkNumberExists(settings.wahaSession, phone);
+    if (!result.numberExists || (!result.chatId && !result.pn)) {
+      throw new HttpError(400, 'This number is not on WhatsApp');
+    }
+    const chatId = (result.chatId || result.pn) as string;
+    const contactName = input.name?.trim() || null;
+    const existing = await db.conversation.findUnique({
+      where: { tenantId_chatId: { tenantId: tenant.id, chatId } },
+    });
+    const conversation = await db.conversation.upsert({
+      where: { tenantId_chatId: { tenantId: tenant.id, chatId } },
+      create: {
+        tenantId: tenant.id,
+        chatId,
+        contactName,
+        contactNumber: phone,
+        lastMessageAt: new Date(),
+      },
+      update: {
+        ...(contactName ? { contactName } : {}),
+        contactNumber: phone,
+      },
+    });
+    return reply.code(existing ? 200 : 201).send({
+      conversation,
+      created: !existing,
+      validation: { numberExists: true, chatId },
+    });
+  });
+
+  /** Import recent chats + messages from WAHA into this tenant's inbox. */
+  app.post('/inbox/import', { preHandler: app.authenticate }, async (request) => {
+    const input = importSchema.parse(request.body || {});
+    const { tenant, settings } = await requireTenant(request);
+    await requireWorkingSession(tenant.id, settings);
+    const summary = await importChatHistory({
+      tenantId: tenant.id,
+      session: settings.wahaSession,
+      allowGroups: settings.groupsEnabled,
+      limitChats: input.limitChats,
+      limitMessages: input.limitMessages,
+    });
+    return { ok: true, ...summary };
   });
 
   app.get('/inbox/conversations/:id', { preHandler: app.authenticate }, async (request) => {
@@ -102,42 +218,89 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
 
     const text = (input.text || '').trim();
     const buttons = normalizeButtons(input.buttons);
-    let media: OutboundContent['media'] = null;
 
-    if (input.type === 'image' || input.type === 'video') {
-      if (!input.mediaId) throw new HttpError(400, `Choose a ${input.type} to send`);
-      const asset = await db.mediaAsset.findFirst({
-        where: { id: input.mediaId, tenantId: tenant.id },
+    let replyTo: string | null = null;
+    let replyPreview: string | null = null;
+    if (input.replyTo) {
+      const target = await db.message.findFirst({
+        where: {
+          tenantId: tenant.id,
+          conversationId: conversation.id,
+          OR: [{ wahaMessageId: input.replyTo }, { id: input.replyTo }],
+        },
+        orderBy: { createdAt: 'desc' },
       });
-      if (!asset) throw new HttpError(404, 'Media asset not found');
-      if (asset.kind !== input.type) throw new HttpError(400, `Selected media is not a ${input.type}`);
-      media = {
-        mediaId: asset.id,
-        url: asset.url,
-        mimetype: asset.mimetype,
-        filename: asset.filename,
-        kind: asset.kind === 'video' ? 'video' : 'image',
-        caption: asset.caption || undefined,
-      };
+      if (!target) throw new HttpError(400, 'The quoted message is no longer available');
+      if (!target.wahaMessageId) throw new HttpError(400, 'This message cannot be quoted');
+      replyTo = target.wahaMessageId;
+      replyPreview = target.body || `[${target.type}]`;
     }
 
-    if (input.type === 'text' && !text) throw new HttpError(400, 'Message text is required');
-    if (input.type === 'buttons' && buttons.length === 0) {
-      throw new HttpError(400, 'Add at least one quick-reply button');
-    }
-
-    const messages = await sendOutbound({
+    const base = {
       tenantId: tenant.id,
       conversationId: conversation.id,
       chatId: conversation.chatId,
       session: settings.wahaSession,
-      content: {
-        text: text || (buttons.length ? 'Choose an option:' : ''),
-        media,
-        buttons: input.type === 'buttons' ? buttons : [],
-      },
       humanize: true,
-    });
+      replyTo,
+      replyPreview,
+    };
+
+    let messages;
+    if (input.type === 'location') {
+      if (input.latitude === undefined || input.longitude === undefined) {
+        throw new HttpError(400, 'Latitude and longitude are required');
+      }
+      messages = await sendLocationOutbound({
+        ...base,
+        latitude: input.latitude,
+        longitude: input.longitude,
+        title: input.title || undefined,
+        address: input.address || undefined,
+      });
+    } else if (input.type === 'contact') {
+      if (!input.contactName || !input.contactPhone) {
+        throw new HttpError(400, 'Contact name and phone number are required');
+      }
+      messages = await sendContactOutbound({
+        ...base,
+        contactName: input.contactName,
+        contactPhone: input.contactPhone,
+        contactOrg: input.contactOrg || undefined,
+      });
+    } else {
+      let media: OutboundContent['media'] = null;
+      if (['image', 'video', 'audio', 'document'].includes(input.type)) {
+        if (!input.mediaId) throw new HttpError(400, `Choose a ${input.type} to send`);
+        const asset = await db.mediaAsset.findFirst({
+          where: { id: input.mediaId, tenantId: tenant.id },
+        });
+        if (!asset) throw new HttpError(404, 'Media asset not found');
+        if (asset.kind !== input.type) throw new HttpError(400, `Selected media is not a ${input.type}`);
+        media = {
+          mediaId: asset.id,
+          url: asset.url,
+          mimetype: asset.mimetype,
+          filename: asset.filename,
+          kind: asset.kind as 'image' | 'video' | 'audio' | 'document',
+          caption: asset.caption || undefined,
+        };
+      }
+
+      if (input.type === 'text' && !text) throw new HttpError(400, 'Message text is required');
+      if (input.type === 'buttons' && buttons.length === 0) {
+        throw new HttpError(400, 'Add at least one quick-reply button');
+      }
+
+      messages = await sendOutbound({
+        ...base,
+        content: {
+          text: text || (buttons.length ? 'Choose an option:' : ''),
+          media,
+          buttons: input.type === 'buttons' ? buttons : [],
+        },
+      });
+    }
 
     // A manual agent reply takes over the chat so the AI does not talk over the agent.
     const updated = await db.conversation.update({
@@ -146,6 +309,37 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
     });
 
     return { messages, conversation: { ...updated, unread: 0 } };
+  });
+
+  /** Send or remove a reaction on a message in this conversation. */
+  app.post('/inbox/conversations/:id/reactions', { preHandler: app.authenticate }, async (request) => {
+    const input = reactionSchema.parse(request.body || {});
+    const { id } = request.params as { id: string };
+    const { tenant, settings } = await requireTenant(request);
+
+    const message = await db.message.findFirst({
+      where: { id: input.messageId, tenantId: tenant.id, conversation: { id, tenantId: tenant.id } },
+    });
+    if (!message) throw new HttpError(404, 'Message not found');
+    if (!message.wahaMessageId) throw new HttpError(400, 'This message cannot be reacted to');
+
+    await waha.sendReaction(settings.wahaSession, message.wahaMessageId, input.emoji);
+
+    let reactions: StoredReaction[] = [];
+    try {
+      const parsed = JSON.parse(message.reactions || '[]');
+      if (Array.isArray(parsed)) reactions = parsed as StoredReaction[];
+    } catch {
+      reactions = [];
+    }
+    reactions = reactions.filter((r) => !r.fromMe && r.from !== 'me');
+    if (input.emoji) reactions.push({ emoji: input.emoji, from: 'me', fromMe: true });
+
+    const updated = await db.message.update({
+      where: { id: message.id },
+      data: { reactions: JSON.stringify(reactions) },
+    });
+    return { message: updated };
   });
 
   app.patch('/inbox/conversations/:id/ai', { preHandler: app.authenticate }, async (request) => {

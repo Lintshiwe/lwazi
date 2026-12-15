@@ -135,11 +135,18 @@ export const waha = {
     session: string,
     chatId: string,
     file: { url: string; mimetype: string; filename: string },
-    caption?: string
+    caption?: string,
+    replyTo?: string
   ) {
     return wahaJson<unknown>('/api/sendImage', {
       method: 'POST',
-      body: JSON.stringify({ session, chatId, file, caption: caption || undefined }),
+      body: JSON.stringify({
+        session,
+        chatId,
+        file,
+        caption: caption || undefined,
+        ...(replyTo ? { reply_to: replyTo } : {}),
+      }),
     });
   },
 
@@ -148,11 +155,177 @@ export const waha = {
     chatId: string,
     file: { url: string; mimetype: string; filename: string },
     caption?: string,
-    convert = true
+    convert = true,
+    replyTo?: string
   ) {
     return wahaJson<unknown>('/api/sendVideo', {
       method: 'POST',
-      body: JSON.stringify({ session, chatId, file, caption: caption || undefined, convert }),
+      body: JSON.stringify({
+        session,
+        chatId,
+        file,
+        caption: caption || undefined,
+        convert,
+        ...(replyTo ? { reply_to: replyTo } : {}),
+      }),
+    });
+  },
+
+  async sendFile(
+    session: string,
+    chatId: string,
+    file: { url: string; mimetype: string; filename: string },
+    caption?: string,
+    replyTo?: string
+  ) {
+    return wahaJson<unknown>('/api/sendFile', {
+      method: 'POST',
+      body: JSON.stringify({
+        session,
+        chatId,
+        file,
+        caption: caption || undefined,
+        ...(replyTo ? { reply_to: replyTo } : {}),
+      }),
+    });
+  },
+
+  async sendVoice(
+    session: string,
+    chatId: string,
+    file: { url: string; mimetype: string; filename: string },
+    replyTo?: string
+  ) {
+    return wahaJson<unknown>('/api/sendVoice', {
+      method: 'POST',
+      body: JSON.stringify({
+        session,
+        chatId,
+        file,
+        convert: true,
+        ...(replyTo ? { reply_to: replyTo } : {}),
+      }),
+    });
+  },
+
+  async sendReaction(session: string, messageId: string, reaction: string) {
+    return wahaJson<unknown>('/api/reaction', {
+      method: 'PUT',
+      body: JSON.stringify({ session, messageId, reaction }),
+    });
+  },
+
+  async sendLocation(
+    session: string,
+    chatId: string,
+    location: { latitude: number; longitude: number; title?: string; address?: string },
+    replyTo?: string
+  ) {
+    return wahaJson<unknown>('/api/sendLocation', {
+      method: 'POST',
+      body: JSON.stringify({
+        session,
+        chatId,
+        latitude: location.latitude,
+        longitude: location.longitude,
+        title: location.title || undefined,
+        address: location.address || undefined,
+        ...(replyTo ? { reply_to: replyTo } : {}),
+      }),
+    });
+  },
+
+  async sendContacts(
+    session: string,
+    chatId: string,
+    contacts: Array<{ fullName: string; phoneNumber: string; organization?: string }>,
+    replyTo?: string
+  ) {
+    return wahaJson<unknown>('/api/sendContactVcard', {
+      method: 'POST',
+      body: JSON.stringify({
+        session,
+        chatId,
+        contacts: contacts.map((c) => ({
+          fullName: c.fullName,
+          organization: c.organization || undefined,
+          phoneNumber: c.phoneNumber,
+        })),
+        ...(replyTo ? { reply_to: replyTo } : {}),
+      }),
+    });
+  },
+
+  async checkNumberExists(session: string, phone: string) {
+    return wahaJson<{ numberExists?: boolean; chatId?: string | null; pn?: string | null }>(
+      `/api/contacts/check-exists?phone=${encodeURIComponent(phone)}&session=${encodeURIComponent(session)}`
+    );
+  },
+
+  async getLabels(session: string): Promise<unknown[]> {
+    const res = await wahaJson<unknown>(`/api/${encodeURIComponent(session)}/labels`);
+    return Array.isArray(res) ? res : [];
+  },
+
+  async createLabel(session: string, name: string, colorHex?: string): Promise<{ id?: string }> {
+    return wahaJson<{ id?: string }>(`/api/${encodeURIComponent(session)}/labels`, {
+      method: 'POST',
+      body: JSON.stringify({ name, ...(colorHex ? { colorHex } : {}) }),
+    });
+  },
+
+  async getChatLabels(session: string, chatId: string): Promise<unknown[]> {
+    const res = await wahaJson<unknown>(
+      `/api/${encodeURIComponent(session)}/labels/chats/${encodeURIComponent(chatId)}/`
+    );
+    if (Array.isArray(res)) return res;
+    const obj = res as { labels?: unknown[] } | null;
+    return Array.isArray(obj?.labels) ? obj!.labels! : [];
+  },
+
+  async setChatLabels(session: string, chatId: string, labelIds: string[]): Promise<unknown> {
+    return wahaJson(`/api/${encodeURIComponent(session)}/labels/chats/${encodeURIComponent(chatId)}/`, {
+      method: 'PUT',
+      body: JSON.stringify({ labels: labelIds.map((id) => ({ id })) }),
+    });
+  },
+
+  async getChatsOverview(session: string, limit = 20): Promise<unknown> {
+    return wahaJson<unknown>(
+      `/api/${encodeURIComponent(session)}/chats/overview?limit=${limit}&sortBy=messageTimestamp&sortOrder=desc`,
+      { signal: AbortSignal.timeout(40000) }
+    );
+  },
+
+  async getChats(session: string, limit = 20): Promise<unknown> {
+    return wahaJson<unknown>(
+      `/api/${encodeURIComponent(session)}/chats?limit=${limit}&offset=0&sortBy=messageTimestamp&sortOrder=desc`,
+      { signal: AbortSignal.timeout(40000) }
+    );
+  },
+
+  async getChatMessages(session: string, chatId: string, limit = 50): Promise<unknown> {
+    return wahaJson<unknown>(
+      `/api/${encodeURIComponent(session)}/chats/${encodeURIComponent(chatId)}/messages?limit=${limit}&downloadMedia=false&sortOrder=desc`,
+      { signal: AbortSignal.timeout(40000) }
+    );
+  },
+
+  async getGroups(session: string): Promise<unknown> {
+    return wahaJson<unknown>(
+      `/api/${encodeURIComponent(session)}/groups?sortBy=subject&sortOrder=asc&limit=100`,
+      { signal: AbortSignal.timeout(30000) }
+    );
+  },
+
+  async createGroup(session: string, name: string, phones: string[]): Promise<unknown> {
+    return wahaJson<unknown>(`/api/${encodeURIComponent(session)}/groups`, {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        participants: phones.map((phone) => ({ id: `${phone}@c.us` })),
+      }),
+      signal: AbortSignal.timeout(40000),
     });
   },
 

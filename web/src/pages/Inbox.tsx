@@ -1,19 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  AlertCircle,
   ArrowLeft,
-  Bot,
+  Check,
   CheckCheck,
+  Clock,
+  FileText,
   Handshake,
+  History,
   Image as ImageIcon,
   ListPlus,
+  MapPin,
   MessageSquare,
+  Mic,
   Pause,
   Play,
+  Plus,
   RefreshCw,
+  Reply,
   Search,
   Send,
+  SmilePlus,
   UserPlus,
+  UserRound,
+  Users,
   Video,
   X,
 } from 'lucide-react';
@@ -22,7 +33,6 @@ import {
   Alert,
   Badge,
   Button,
-  EmptyState,
   Field,
   Input,
   Modal,
@@ -35,14 +45,29 @@ import {
 import { avatarColor, clockTime, dateTime, formatPhone, initials, timeAgo } from '../lib/format';
 import type { Conversation, Lead, MediaAsset, Message } from '../types';
 
-type ComposerKind = 'text' | 'image' | 'video' | 'buttons';
+type ComposerKind = 'text' | 'image' | 'video' | 'audio' | 'document' | 'buttons' | 'location' | 'contact';
+const MEDIA_KINDS: ComposerKind[] = ['image', 'video', 'audio', 'document'];
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '🙏', '🔥'];
 
 interface ConversationDetail {
   conversation: Conversation;
   messages: Message[];
 }
 
+interface Reaction {
+  emoji: string;
+  from: string;
+  fromMe?: boolean;
+}
+
+interface ReplyTarget {
+  wahaMessageId: string;
+  preview: string;
+  direction: string;
+}
+
 function contactLabel(conversation: Conversation): string {
+  if (conversation.isGroup) return conversation.contactName || 'WhatsApp group';
   if (conversation.contactName) return conversation.contactName;
   if (conversation.contactNumber) return formatPhone(conversation.contactNumber);
   return conversation.chatId;
@@ -55,6 +80,27 @@ function parseMeta(meta: string | null): Record<string, unknown> {
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
   } catch {
     return {};
+  }
+}
+
+function parseReactions(raw: string | null | undefined): Reaction[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const mapped: Array<Reaction | null> = parsed.map((item) => {
+        if (!item || typeof item !== 'object') return null;
+        const r = item as Record<string, unknown>;
+        if (typeof r.emoji !== 'string' || !r.emoji) return null;
+        return {
+          emoji: r.emoji,
+          from: typeof r.from === 'string' ? r.from : 'unknown',
+          fromMe: r.fromMe === true,
+        };
+      });
+    return mapped.filter((r): r is Reaction => r !== null);
+  } catch {
+    return [];
   }
 }
 
@@ -77,6 +123,49 @@ function messageOptions(message: Message): Array<{ id?: string; text: string }> 
     .filter((option) => option.text);
 }
 
+function AckIcon({ ack }: { ack: string | null }) {
+  if (ack === 'PENDING') {
+    return (
+      <span title="Pending">
+        <Clock size={12} className="text-[#667781]" />
+      </span>
+    );
+  }
+  if (ack === 'ERROR') {
+    return (
+      <span title="Failed to send">
+        <AlertCircle size={13} className="text-[#c64545]" />
+      </span>
+    );
+  }
+  if (ack === 'SERVER') {
+    return (
+      <span title="Sent">
+        <Check size={13} className="text-[#667781]" />
+      </span>
+    );
+  }
+  if (ack === 'DEVICE') {
+    return (
+      <span title="Delivered">
+        <CheckCheck size={13} className="text-[#667781]" />
+      </span>
+    );
+  }
+  if (ack === 'READ' || ack === 'PLAYED') {
+    return (
+      <span title={ack === 'PLAYED' ? 'Played' : 'Read'}>
+        <CheckCheck size={13} className="text-[#53bdeb]" />
+      </span>
+    );
+  }
+  return (
+    <span title="Sent">
+      <Check size={13} className="text-[#667781]" />
+    </span>
+  );
+}
+
 export function InboxPage() {
   const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -96,11 +185,27 @@ export function InboxPage() {
   const [text, setText] = useState('');
   const [mediaId, setMediaId] = useState('');
   const [buttonInputs, setButtonInputs] = useState<string[]>(['', '', '']);
+  const [locationForm, setLocationForm] = useState({ latitude: '', longitude: '', title: '', address: '' });
+  const [contactForm, setContactForm] = useState({ name: '', phone: '', org: '' });
   const [sending, setSending] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  const [reactionPickerFor, setReactionPickerFor] = useState<string | null>(null);
+  const [reactingId, setReactingId] = useState<string | null>(null);
 
   const [assets, setAssets] = useState<MediaAsset[]>([]);
   const [assetsLoaded, setAssetsLoaded] = useState(false);
   const [togglingAi, setTogglingAi] = useState(false);
+
+  const [importOpen, setImportOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newChatForm, setNewChatForm] = useState({ phone: '', name: '' });
+  const [validating, setValidating] = useState(false);
+  const [creatingChat, setCreatingChat] = useState(false);
+  const [newChatError, setNewChatError] = useState('');
+  const [numberCheck, setNumberCheck] = useState<{ phone: string; numberExists: boolean; chatId?: string | null } | null>(
+    null
+  );
 
   const [leadOpen, setLeadOpen] = useState(false);
   const [leadForm, setLeadForm] = useState({ name: '', phone: '', email: '', interest: '', notes: '' });
@@ -168,6 +273,10 @@ export function InboxPage() {
     setText('');
     setMediaId('');
     setButtonInputs(['', '', '']);
+    setLocationForm({ latitude: '', longitude: '', title: '', address: '' });
+    setContactForm({ name: '', phone: '', org: '' });
+    setReplyTarget(null);
+    setReactionPickerFor(null);
     setChatError('');
     void fetchDetail(selectedId);
   }, [selectedId, fetchDetail]);
@@ -183,8 +292,7 @@ export function InboxPage() {
 
   /* Load media library on demand */
   useEffect(() => {
-    if (composerKind !== 'image' && composerKind !== 'video') return;
-    if (assetsLoaded) return;
+    if (!MEDIA_KINDS.includes(composerKind) || assetsLoaded) return;
     api<{ assets: MediaAsset[] }>('/media')
       .then((res) => {
         setAssets(res.assets);
@@ -221,12 +329,41 @@ export function InboxPage() {
         return;
       }
       payload = { type: 'text', text: text.trim() };
-    } else if (composerKind === 'image' || composerKind === 'video') {
+    } else if (MEDIA_KINDS.includes(composerKind)) {
       if (!mediaId) {
         setChatError(`Choose a ${composerKind} from your library.`);
         return;
       }
       payload = { type: composerKind, mediaId, text: text.trim() || undefined };
+    } else if (composerKind === 'location') {
+      const latitude = Number(locationForm.latitude);
+      const longitude = Number(locationForm.longitude);
+      if (!locationForm.latitude.trim() || !locationForm.longitude.trim() || !Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+        setChatError('Enter a valid latitude and longitude.');
+        return;
+      }
+      if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+        setChatError('Latitude must be between -90 and 90 and longitude between -180 and 180.');
+        return;
+      }
+      payload = {
+        type: 'location',
+        latitude,
+        longitude,
+        title: locationForm.title.trim() || undefined,
+        address: locationForm.address.trim() || undefined,
+      };
+    } else if (composerKind === 'contact') {
+      if (!contactForm.name.trim() || !contactForm.phone.trim()) {
+        setChatError('Enter a contact name and phone number.');
+        return;
+      }
+      payload = {
+        type: 'contact',
+        contactName: contactForm.name.trim(),
+        contactPhone: contactForm.phone.trim(),
+        contactOrg: contactForm.org.trim() || undefined,
+      };
     } else {
       const buttons = buttonInputs.map((value) => value.trim()).filter(Boolean);
       if (buttons.length === 0) {
@@ -235,6 +372,8 @@ export function InboxPage() {
       }
       payload = { type: 'buttons', buttons, text: text.trim() || undefined };
     }
+
+    if (replyTarget?.wahaMessageId) payload.replyTo = replyTarget.wahaMessageId;
 
     setSending(true);
     setChatError('');
@@ -255,6 +394,9 @@ export function InboxPage() {
       setText('');
       setMediaId('');
       setButtonInputs(['', '', '']);
+      setLocationForm({ latitude: '', longitude: '', title: '', address: '' });
+      setContactForm({ name: '', phone: '', org: '' });
+      setReplyTarget(null);
       setComposerKind('text');
       void fetchList(true);
       void fetchDetail(conversationId, true);
@@ -264,6 +406,61 @@ export function InboxPage() {
       toast(message, 'error');
     } finally {
       setSending(false);
+    }
+  };
+
+  const reactToMessage = async (message: Message, emoji: string) => {
+    if (!detail || reactingId) return;
+    if (!message.wahaMessageId) {
+      toast('This message cannot be reacted to', 'error');
+      return;
+    }
+    const conversationId = detail.conversation.id;
+    const current = parseReactions(message.reactions);
+    const mine = current.find((r) => r.fromMe);
+    const nextEmoji = mine?.emoji === emoji ? '' : emoji;
+    const next = current.filter((r) => !r.fromMe && r.from !== 'me');
+    if (nextEmoji) next.push({ emoji: nextEmoji, from: 'me', fromMe: true });
+    const optimistic = JSON.stringify(next);
+    const previous = message.reactions;
+
+    setReactingId(message.id);
+    setReactionPickerFor(null);
+    setDetail((cur) =>
+      cur && cur.conversation.id === conversationId
+        ? {
+            ...cur,
+            messages: cur.messages.map((m) => (m.id === message.id ? { ...m, reactions: optimistic } : m)),
+          }
+        : cur
+    );
+    try {
+      const res = await api<{ message: Message }>(`/inbox/conversations/${conversationId}/reactions`, {
+        method: 'POST',
+        json: { messageId: message.id, emoji: nextEmoji },
+      });
+      setDetail((cur) =>
+        cur && cur.conversation.id === conversationId
+          ? {
+              ...cur,
+              messages: cur.messages.map((m) =>
+                m.id === message.id ? { ...m, reactions: res.message.reactions } : m
+              ),
+            }
+          : cur
+      );
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+      setDetail((cur) =>
+        cur && cur.conversation.id === conversationId
+          ? {
+              ...cur,
+              messages: cur.messages.map((m) => (m.id === message.id ? { ...m, reactions: previous } : m)),
+            }
+          : cur
+      );
+    } finally {
+      setReactingId(null);
     }
   };
 
@@ -289,6 +486,83 @@ export function InboxPage() {
       toast(errorMessage(err), 'error');
     } finally {
       setTogglingAi(false);
+    }
+  };
+
+  const runImport = async () => {
+    if (importing) return;
+    setImporting(true);
+    try {
+      const res = await api<{
+        importedMessages: number;
+        importedConversations: number;
+        skipped: number;
+        chatsChecked: number;
+      }>('/inbox/import', { method: 'POST', json: { limitChats: 20, limitMessages: 50 } });
+      setImportOpen(false);
+      toast(
+        `Imported ${res.importedMessages} messages across ${res.importedConversations} new chats (${res.skipped} skipped)`
+      );
+      void fetchList(true);
+      if (selectedId) void fetchDetail(selectedId, true);
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const openNewChat = () => {
+    setNewChatForm({ phone: '', name: '' });
+    setNumberCheck(null);
+    setNewChatError('');
+    setNewChatOpen(true);
+  };
+
+  const validateNumber = async () => {
+    if (validating) return;
+    if (!newChatForm.phone.trim()) {
+      setNewChatError('Enter a phone number with country code.');
+      return;
+    }
+    setValidating(true);
+    setNewChatError('');
+    setNumberCheck(null);
+    try {
+      const res = await api<{ phone: string; numberExists: boolean; chatId?: string | null; pn?: string | null }>(
+        '/inbox/validate-number',
+        { method: 'POST', json: { phone: newChatForm.phone.trim() } }
+      );
+      setNumberCheck({ phone: res.phone, numberExists: res.numberExists, chatId: res.chatId || res.pn || null });
+      if (!res.numberExists) setNewChatError('This number is not on WhatsApp.');
+    } catch (err) {
+      setNewChatError(errorMessage(err));
+    } finally {
+      setValidating(false);
+    }
+  };
+
+  const createNewChat = async () => {
+    if (creatingChat) return;
+    if (!numberCheck?.numberExists) {
+      setNewChatError('Check that the number is on WhatsApp first.');
+      return;
+    }
+    setCreatingChat(true);
+    setNewChatError('');
+    try {
+      const res = await api<{ conversation: Conversation; created: boolean }>('/inbox/conversations', {
+        method: 'POST',
+        json: { phone: newChatForm.phone.trim(), name: newChatForm.name.trim() || undefined },
+      });
+      setNewChatOpen(false);
+      toast(res.created ? 'Chat started' : 'Opened the existing chat');
+      await fetchList(true);
+      openConversation(res.conversation.id);
+    } catch (err) {
+      setNewChatError(errorMessage(err));
+    } finally {
+      setCreatingChat(false);
     }
   };
 
@@ -344,6 +618,7 @@ export function InboxPage() {
   };
 
   const mediaOptions = assets.filter((asset) => asset.kind === composerKind);
+  const showTextInput = composerKind !== 'location' && composerKind !== 'contact';
 
   return (
     <div>
@@ -355,6 +630,19 @@ export function InboxPage() {
           <p className="mt-1 text-sm text-muted">
             Live WhatsApp conversations. Take over any chat and the AI steps aside until you resume it.
           </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<History size={14} />}
+            onClick={() => setImportOpen(true)}
+          >
+            Import history
+          </Button>
+          <Button variant="whatsapp" size="sm" icon={<Plus size={14} />} onClick={openNewChat}>
+            New chat
+          </Button>
         </div>
       </div>
 
@@ -401,7 +689,7 @@ export function InboxPage() {
                 <p className="mt-1 text-xs leading-relaxed text-muted">
                   {search.trim()
                     ? 'Try a different name, number or keyword.'
-                    : 'When a customer messages your connected WhatsApp number, the chat appears here.'}
+                    : 'Start a new chat with a validated number, import recent history from WhatsApp, or wait for a customer to message you.'}
                 </p>
               </div>
             )}
@@ -423,12 +711,19 @@ export function InboxPage() {
                       avatarColor(conversation.chatId)
                     )}
                   >
-                    {initials(contactLabel(conversation))}
+                    {conversation.isGroup ? <Users size={16} /> : initials(contactLabel(conversation))}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-semibold text-ink">
-                        {contactLabel(conversation)}
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-sm font-semibold text-ink">
+                          {contactLabel(conversation)}
+                        </span>
+                        {conversation.isGroup && (
+                          <span title="WhatsApp group" className="shrink-0 text-muted">
+                            <Users size={12} />
+                          </span>
+                        )}
                       </span>
                       <span className="shrink-0 text-[10.5px] text-muted">
                         {timeAgo(conversation.lastMessageAt)}
@@ -477,8 +772,8 @@ export function InboxPage() {
               </div>
               <h2 className="font-display text-xl font-medium text-ink">Pick a conversation</h2>
               <p className="max-w-sm text-sm leading-relaxed text-muted">
-                Choose a chat on the left to read the full history, reply with text, photos, videos or
-                quick-reply buttons, and capture leads.
+                Choose a chat on the left to read the full history, reply with text, photos, videos, voice
+                notes, documents, locations or contact cards, react to messages and capture leads.
               </p>
             </div>
           )}
@@ -513,13 +808,24 @@ export function InboxPage() {
                     avatarColor(detail.conversation.chatId)
                   )}
                 >
-                  {initials(contactLabel(detail.conversation))}
+                  {detail.conversation.isGroup ? (
+                    <Users size={16} />
+                  ) : (
+                    initials(contactLabel(detail.conversation))
+                  )}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <h2 className="truncate text-sm font-semibold text-ink">
                       {contactLabel(detail.conversation)}
                     </h2>
+                    {detail.conversation.isGroup && (
+                      <Badge tone="blue">
+                        <span className="inline-flex items-center gap-1">
+                          <Users size={11} /> Group
+                        </span>
+                      </Badge>
+                    )}
                     {detail.conversation.handoff && <Badge tone="amber">Human handoff</Badge>}
                     {detail.conversation.aiPaused ? (
                       <Badge tone="neutral">AI paused</Badge>
@@ -528,9 +834,11 @@ export function InboxPage() {
                     )}
                   </div>
                   <p className="truncate text-[11.5px] text-muted">
-                    {detail.conversation.contactNumber
-                      ? formatPhone(detail.conversation.contactNumber)
-                      : detail.conversation.chatId}
+                    {detail.conversation.isGroup
+                      ? 'WhatsApp group chat'
+                      : detail.conversation.contactNumber
+                        ? formatPhone(detail.conversation.contactNumber)
+                        : detail.conversation.chatId}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -574,6 +882,9 @@ export function InboxPage() {
               <div
                 ref={scrollRef}
                 className="chat-wallpaper thin-scroll min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3.5 py-5 sm:px-5"
+                onClick={() => {
+                  if (reactionPickerFor) setReactionPickerFor(null);
+                }}
               >
                 {detail.messages.length === 0 && (
                   <p className="mx-auto max-w-xs rounded-xl bg-white/80 px-4 py-2.5 text-center text-xs leading-relaxed text-muted shadow-soft">
@@ -584,11 +895,28 @@ export function InboxPage() {
                   const out = message.direction === 'out';
                   const options = messageOptions(message);
                   const meta = parseMeta(message.meta);
+                  const reactions = parseReactions(message.reactions);
                   const isSystem = message.type === 'system';
                   const previous = detail.messages[index - 1];
                   const showDate =
                     !previous ||
                     new Date(previous.createdAt).toDateString() !== new Date(message.createdAt).toDateString();
+                  const senderName =
+                    detail.conversation.isGroup && !out
+                      ? String(meta.senderName || meta.senderId || '')
+                      : '';
+                  const lat = Number(meta.latitude);
+                  const lng = Number(meta.longitude);
+                  const hasLocation = message.type === 'location' && Number.isFinite(lat) && Number.isFinite(lng);
+                  const replyPreview = typeof meta.replyPreview === 'string' ? meta.replyPreview : '';
+                  const hasReply = Boolean(meta.replyTo || replyPreview);
+                  const groupedReactions = Array.from(new Set(reactions.map((r) => r.emoji))).map((emoji) => ({
+                    emoji,
+                    count: reactions.filter((r) => r.emoji === emoji).length,
+                    mine: reactions.some((r) => r.emoji === emoji && r.fromMe),
+                  }));
+                  const isAudio = message.type === 'audio';
+                  const isDocument = message.type === 'document';
 
                   if (isSystem) {
                     return (
@@ -605,56 +933,210 @@ export function InboxPage() {
                     <div key={message.id}>
                       {showDate && <DateSeparator value={message.createdAt} />}
                       <div className={cx('flex', out ? 'justify-end' : 'justify-start')}>
-                        <div
-                          className={cx(
-                            'max-w-[86%] rounded-xl px-3 py-2 text-[13.5px] leading-relaxed shadow-[0_1px_1px_rgba(0,0,0,0.08)] sm:max-w-[72%]',
-                            out ? 'bg-[#d9fdd3] text-[#111b21]' : 'bg-white text-[#111b21]'
-                          )}
-                        >
-                          {(message.type === 'image' || message.type === 'video') && message.mediaUrl && (
-                            <div className="mb-1.5 overflow-hidden rounded-lg bg-black/5">
-                              {message.type === 'image' ? (
-                                <a href={message.mediaUrl} target="_blank" rel="noreferrer">
-                                  <img
-                                    src={message.mediaUrl}
-                                    alt={message.body || 'Shared image'}
-                                    className="max-h-64 w-full object-cover"
-                                  />
+                        <div className="relative max-w-[86%] sm:max-w-[72%]">
+                          <div
+                            className={cx(
+                              'rounded-xl px-3 py-2 text-[13.5px] leading-relaxed shadow-[0_1px_1px_rgba(0,0,0,0.08)]',
+                              out ? 'bg-[#d9fdd3] text-[#111b21]' : 'bg-white text-[#111b21]'
+                            )}
+                          >
+                            {senderName && (
+                              <p className="mb-0.5 text-[11px] font-semibold text-brand-dark">{senderName}</p>
+                            )}
+                            {hasReply && (
+                              <div className="mb-1.5 rounded-md border-l-2 border-brand-dark/50 bg-black/[0.045] px-2 py-1 text-[11.5px]">
+                                <p className="font-semibold text-ink-soft">Quoted reply</p>
+                                <p className="line-clamp-2 text-muted">{replyPreview || 'Message'}</p>
+                              </div>
+                            )}
+                            {(message.type === 'image' || message.type === 'video') && message.mediaUrl && (
+                              <div className="mb-1.5 overflow-hidden rounded-lg bg-black/5">
+                                {message.type === 'image' ? (
+                                  <a href={message.mediaUrl} target="_blank" rel="noreferrer">
+                                    <img
+                                      src={message.mediaUrl}
+                                      alt={message.body || 'Shared image'}
+                                      className="max-h-64 w-full object-cover"
+                                    />
+                                  </a>
+                                ) : (
+                                  <video src={message.mediaUrl} controls className="max-h-64 w-full" />
+                                )}
+                              </div>
+                            )}
+                            {isAudio &&
+                              (message.mediaUrl ? (
+                                <audio src={message.mediaUrl} controls className="mb-1 h-9 w-full max-w-[260px]" />
+                              ) : (
+                                <div className="mb-1 flex items-center gap-1.5 text-xs text-ink-soft">
+                                  <Mic size={14} /> Voice note
+                                </div>
+                              ))}
+                            {isDocument &&
+                              (message.mediaUrl ? (
+                                <a
+                                  href={message.mediaUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="mb-1.5 flex items-center gap-2 rounded-lg bg-black/[0.055] px-2.5 py-2 text-xs font-medium text-ink transition hover:bg-black/[0.09]"
+                                >
+                                  <FileText size={18} className="shrink-0 text-[#b25a3d]" />
+                                  <span className="min-w-0 truncate">
+                                    {String(meta.filename || message.body || 'Document')}
+                                  </span>
                                 </a>
                               ) : (
-                                <video src={message.mediaUrl} controls className="max-h-64 w-full" />
+                                <div className="mb-1 flex items-center gap-1.5 text-xs text-ink-soft">
+                                  <FileText size={14} /> Document
+                                </div>
+                              ))}
+                            {hasLocation && (
+                              <a
+                                href={`https://www.google.com/maps?q=${lat},${lng}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="mb-1.5 block rounded-lg bg-black/[0.055] px-2.5 py-2 text-xs transition hover:bg-black/[0.09]"
+                              >
+                                <span className="flex items-center gap-1.5 font-semibold text-ink">
+                                  <MapPin size={14} className="text-[#b25a3d]" />
+                                  {String(meta.title || 'Shared location')}
+                                </span>
+                                {typeof meta.address === 'string' && meta.address && (
+                                  <span className="mt-0.5 block text-muted">{meta.address}</span>
+                                )}
+                                <span className="mt-0.5 block text-[11px] text-muted">
+                                  {lat.toFixed(5)}, {lng.toFixed(5)} · Open in Maps
+                                </span>
+                              </a>
+                            )}
+                            {message.type === 'contact' && (
+                              <div className="mb-1.5 flex items-start gap-2 rounded-lg bg-black/[0.055] px-2.5 py-2 text-xs">
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-[#2f5d8a]">
+                                  <UserRound size={16} />
+                                </span>
+                                <span className="min-w-0">
+                                  <span className="block truncate font-semibold text-ink">
+                                    {String(meta.fullName || message.body || 'Contact')}
+                                  </span>
+                                  {typeof meta.phoneNumber === 'string' && meta.phoneNumber && (
+                                    <span className="block text-muted">{meta.phoneNumber}</span>
+                                  )}
+                                  {typeof meta.organization === 'string' && meta.organization && (
+                                    <span className="block text-muted">{meta.organization}</span>
+                                  )}
+                                </span>
+                              </div>
+                            )}
+                            {message.body &&
+                              !isAudio &&
+                              !(isDocument && message.mediaUrl) &&
+                              !(message.type === 'contact' && message.body === meta.fullName) &&
+                              !(hasLocation && message.body === (meta.title || meta.address || 'Location')) && (
+                                <p className="whitespace-pre-wrap break-words">{message.body}</p>
                               )}
+                            {options.length > 0 && (
+                              <div className="mt-2 flex flex-wrap gap-1.5">
+                                {options.map((option, optionIndex) => (
+                                  <span
+                                    key={`${message.id}-${optionIndex}`}
+                                    className={cx(
+                                      'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11.5px] font-medium',
+                                      out
+                                        ? 'border-[#b7dfae] bg-white/70 text-[#0b5c3c]'
+                                        : 'border-line bg-paper text-ink-soft'
+                                    )}
+                                  >
+                                    {optionIndex + 1}. {option.text}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {message.type === 'poll' && (
+                              <span className="mt-1.5 block text-[10.5px] font-medium uppercase tracking-wide text-muted">
+                                Poll fallback
+                              </span>
+                            )}
+                            <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-[#667781]">
+                              <button
+                                type="button"
+                                title="React"
+                                aria-label="React to message"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setReactionPickerFor((cur) => (cur === message.id ? null : message.id));
+                                }}
+                                className="rounded-full p-0.5 text-[#667781] transition hover:bg-black/10 hover:text-ink"
+                              >
+                                <SmilePlus size={13} />
+                              </button>
+                              {message.wahaMessageId && (
+                                <button
+                                  type="button"
+                                  title="Reply"
+                                  aria-label="Reply to message"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setReplyTarget({
+                                      wahaMessageId: message.wahaMessageId || '',
+                                      preview: message.body || `[${message.type}]`,
+                                      direction: message.direction,
+                                    });
+                                  }}
+                                  className="rounded-full p-0.5 text-[#667781] transition hover:bg-black/10 hover:text-ink"
+                                >
+                                  <Reply size={13} />
+                                </button>
+                              )}
+                              <span title={dateTime(message.createdAt)}>{clockTime(message.createdAt)}</span>
+                              {out && <AckIcon ack={message.ack} />}
                             </div>
-                          )}
-                          {message.body && (
-                            <p className="whitespace-pre-wrap break-words">{message.body}</p>
-                          )}
-                          {options.length > 0 && (
-                            <div className="mt-2 flex flex-wrap gap-1.5">
-                              {options.map((option, optionIndex) => (
-                                <span
-                                  key={`${message.id}-${optionIndex}`}
+                          </div>
+
+                          {groupedReactions.length > 0 && (
+                            <div className={cx('mt-1 flex flex-wrap gap-1', out ? 'justify-end' : 'justify-start')}>
+                              {groupedReactions.map((r) => (
+                                <button
+                                  key={r.emoji}
+                                  type="button"
+                                  disabled={reactingId === message.id}
+                                  title={r.mine ? 'Remove your reaction' : 'React with this'}
+                                  onClick={() => void reactToMessage(message, r.emoji)}
                                   className={cx(
-                                    'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11.5px] font-medium',
-                                    out
-                                      ? 'border-[#b7dfae] bg-white/70 text-[#0b5c3c]'
-                                      : 'border-line bg-paper text-ink-soft'
+                                    'inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[11px] shadow-soft transition',
+                                    r.mine
+                                      ? 'border-brand-dark/30 bg-brand-soft text-brand-deep'
+                                      : 'border-line bg-white text-ink-soft hover:bg-paper'
                                   )}
                                 >
-                                  {optionIndex + 1}. {option.text}
-                                </span>
+                                  <span>{r.emoji}</span>
+                                  {r.count > 1 && <span className="text-[10px] font-semibold">{r.count}</span>}
+                                </button>
                               ))}
                             </div>
                           )}
-                          {message.type === 'poll' && (
-                            <span className="mt-1.5 block text-[10.5px] font-medium uppercase tracking-wide text-muted">
-                              Poll fallback
-                            </span>
+
+                          {reactionPickerFor === message.id && (
+                            <div
+                              className={cx(
+                                'absolute bottom-full z-10 mb-1 flex items-center gap-0.5 rounded-full border border-line bg-white px-2 py-1 shadow-lift',
+                                out ? 'right-0' : 'left-0'
+                              )}
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              {QUICK_REACTIONS.map((emoji) => (
+                                <button
+                                  key={emoji}
+                                  type="button"
+                                  aria-label={`React with ${emoji}`}
+                                  disabled={reactingId === message.id}
+                                  onClick={() => void reactToMessage(message, emoji)}
+                                  className="rounded-full px-1.5 py-0.5 text-base transition hover:scale-125 hover:bg-paper"
+                                >
+                                  {emoji}
+                                </button>
+                              ))}
+                            </div>
                           )}
-                          <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-[#667781]">
-                            <span title={dateTime(message.createdAt)}>{clockTime(message.createdAt)}</span>
-                            {out && <CheckCheck size={13} className="text-[#53bdeb]" />}
-                          </div>
                         </div>
                       </div>
                     </div>
@@ -670,13 +1152,36 @@ export function InboxPage() {
 
               {/* Composer */}
               <div className="border-t border-line bg-white p-3 sm:p-4">
+                {replyTarget && (
+                  <div className="mb-2.5 flex items-start justify-between gap-2 rounded-lg border-l-2 border-brand-dark bg-paper px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-ink">
+                        Replying to {replyTarget.direction === 'out' ? 'your message' : 'the customer'}
+                      </p>
+                      <p className="truncate text-muted">{replyTarget.preview}</p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Cancel reply"
+                      onClick={() => setReplyTarget(null)}
+                      className="rounded p-0.5 text-muted hover:bg-card hover:text-ink"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+
                 <div className="mb-2.5 flex flex-wrap gap-1.5">
                   {(
                     [
                       { key: 'text', label: 'Text', icon: MessageSquare },
                       { key: 'image', label: 'Photo', icon: ImageIcon },
                       { key: 'video', label: 'Video', icon: Video },
+                      { key: 'audio', label: 'Voice', icon: Mic },
+                      { key: 'document', label: 'Document', icon: FileText },
                       { key: 'buttons', label: 'Buttons', icon: ListPlus },
+                      { key: 'location', label: 'Location', icon: MapPin },
+                      { key: 'contact', label: 'Contact', icon: UserRound },
                     ] as const
                   ).map((tab) => (
                     <button
@@ -699,7 +1204,7 @@ export function InboxPage() {
                   ))}
                 </div>
 
-                {(composerKind === 'image' || composerKind === 'video') && (
+                {MEDIA_KINDS.includes(composerKind) && (
                   <div className="mb-2.5">
                     {mediaOptions.length > 0 ? (
                       <Select
@@ -718,7 +1223,7 @@ export function InboxPage() {
                     ) : (
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-line bg-paper/60 px-3 py-2 text-xs text-muted">
                         <span>
-                          No {composerKind === 'image' ? 'photos' : 'videos'} in your media library yet.
+                          No {composerKind === 'audio' ? 'voice notes' : composerKind === 'document' ? 'documents' : `${composerKind}s`} in your media library yet.
                         </span>
                         <Link to="/app/media" className="font-semibold text-brand-dark hover:underline">
                           Upload media
@@ -747,35 +1252,99 @@ export function InboxPage() {
                   </div>
                 )}
 
+                {composerKind === 'location' && (
+                  <div className="mb-2.5 grid gap-2 sm:grid-cols-2">
+                    <Input
+                      value={locationForm.latitude}
+                      onChange={(event) => setLocationForm({ ...locationForm, latitude: event.target.value })}
+                      placeholder="Latitude, e.g. -26.2041"
+                      aria-label="Latitude"
+                      inputMode="decimal"
+                    />
+                    <Input
+                      value={locationForm.longitude}
+                      onChange={(event) => setLocationForm({ ...locationForm, longitude: event.target.value })}
+                      placeholder="Longitude, e.g. 28.0473"
+                      aria-label="Longitude"
+                      inputMode="decimal"
+                    />
+                    <Input
+                      value={locationForm.title}
+                      onChange={(event) => setLocationForm({ ...locationForm, title: event.target.value })}
+                      placeholder="Place name (optional)"
+                      aria-label="Location title"
+                      maxLength={200}
+                    />
+                    <Input
+                      value={locationForm.address}
+                      onChange={(event) => setLocationForm({ ...locationForm, address: event.target.value })}
+                      placeholder="Address (optional)"
+                      aria-label="Location address"
+                      maxLength={300}
+                    />
+                  </div>
+                )}
+
+                {composerKind === 'contact' && (
+                  <div className="mb-2.5 grid gap-2 sm:grid-cols-3">
+                    <Input
+                      value={contactForm.name}
+                      onChange={(event) => setContactForm({ ...contactForm, name: event.target.value })}
+                      placeholder="Contact name"
+                      aria-label="Contact name"
+                      maxLength={120}
+                    />
+                    <Input
+                      value={contactForm.phone}
+                      onChange={(event) => setContactForm({ ...contactForm, phone: event.target.value })}
+                      placeholder="+27 82 123 4567"
+                      aria-label="Contact phone"
+                      maxLength={40}
+                    />
+                    <Input
+                      value={contactForm.org}
+                      onChange={(event) => setContactForm({ ...contactForm, org: event.target.value })}
+                      placeholder="Business (optional)"
+                      aria-label="Contact business"
+                      maxLength={120}
+                    />
+                  </div>
+                )}
+
                 <div className="flex items-end gap-2">
-                  <Textarea
-                    value={text}
-                    onChange={(event) => setText(event.target.value)}
-                    onKeyDown={handleComposerKey}
-                    rows={1}
-                    maxLength={4000}
-                    placeholder={
-                      composerKind === 'buttons'
-                        ? 'Message above the buttons (optional)…'
-                        : composerKind === 'text'
-                          ? 'Type a reply… (Enter to send, Shift+Enter for a new line)'
-                          : `Add a caption for the ${composerKind}…`
-                    }
-                    className="max-h-32 min-h-[42px] flex-1 resize-none py-2.5"
-                    aria-label="Reply message"
-                  />
+                  {showTextInput && (
+                    <Textarea
+                      value={text}
+                      onChange={(event) => setText(event.target.value)}
+                      onKeyDown={handleComposerKey}
+                      rows={1}
+                      maxLength={4000}
+                      placeholder={
+                        composerKind === 'buttons'
+                          ? 'Message above the buttons (optional)…'
+                          : composerKind === 'text'
+                            ? 'Type a reply… (Enter to send, Shift+Enter for a new line)'
+                            : composerKind === 'audio'
+                              ? 'Optional follow-up text after the voice note…'
+                              : `Add a caption for the ${composerKind}…`
+                      }
+                      className="max-h-32 min-h-[42px] flex-1 resize-none py-2.5"
+                      aria-label="Reply message"
+                    />
+                  )}
                   <Button
                     variant="whatsapp"
                     loading={sending}
                     icon={<Send size={15} />}
                     onClick={() => void sendReply()}
-                    className="h-[42px] shrink-0"
+                    className={cx('h-[42px] shrink-0', !showTextInput && 'ml-auto')}
                   >
                     Send
                   </Button>
                 </div>
                 <p className="mt-1.5 hidden text-[11px] text-muted sm:block">
-                  Sending manually pauses the AI for this chat so it does not talk over you.
+                  Sending manually pauses the AI for this chat so it does not talk over you. Reply with the
+                  quote or reaction buttons on any message.
                 </p>
               </div>
             </>
@@ -783,6 +1352,7 @@ export function InboxPage() {
         </section>
       </div>
 
+      {/* Lead modal */}
       <Modal
         open={leadOpen}
         onClose={() => setLeadOpen(false)}
@@ -839,6 +1409,99 @@ export function InboxPage() {
             </Button>
             <Button variant="primary" loading={savingLead} onClick={() => void saveLead()}>
               Save lead
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Import history modal */}
+      <Modal
+        open={importOpen}
+        onClose={() => {
+          if (!importing) setImportOpen(false);
+        }}
+        title="Import WhatsApp history"
+        description="Pull recent chats and messages from your linked WhatsApp account into this inbox."
+      >
+        <div className="space-y-4">
+          <Alert tone="info">
+            Lwazi imports up to 20 recent chats and the latest 50 messages per chat from WAHA. Existing messages
+            are skipped, so it is safe to run again later. Your WhatsApp session must be connected.
+          </Alert>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" disabled={importing} onClick={() => setImportOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" loading={importing} icon={<History size={15} />} onClick={() => void runImport()}>
+              Import history
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* New chat modal */}
+      <Modal
+        open={newChatOpen}
+        onClose={() => {
+          if (!validating && !creatingChat) setNewChatOpen(false);
+        }}
+        title="New WhatsApp chat"
+        description="Confirm the number is on WhatsApp before starting the conversation."
+      >
+        <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Phone number" hint="Include the country code, e.g. +27 82 123 4567">
+              <Input
+                value={newChatForm.phone}
+                onChange={(event) => {
+                  setNewChatForm({ ...newChatForm, phone: event.target.value });
+                  setNumberCheck(null);
+                  setNewChatError('');
+                }}
+                placeholder="+27 82 123 4567"
+                maxLength={40}
+                disabled={validating || creatingChat}
+              />
+            </Field>
+            <Field label="Name (optional)">
+              <Input
+                value={newChatForm.name}
+                onChange={(event) => setNewChatForm({ ...newChatForm, name: event.target.value })}
+                placeholder="Customer or group contact"
+                maxLength={120}
+                disabled={validating || creatingChat}
+              />
+            </Field>
+          </div>
+
+          {newChatError && <Alert tone="error">{newChatError}</Alert>}
+          {numberCheck?.numberExists && (
+            <Alert tone="success">
+              This number is on WhatsApp{numberCheck.chatId ? ` (${numberCheck.chatId})` : ''}. You can start the
+              chat now.
+            </Alert>
+          )}
+
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="secondary" disabled={validating || creatingChat} onClick={() => setNewChatOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="secondary"
+              loading={validating}
+              onClick={() => void validateNumber()}
+              disabled={!newChatForm.phone.trim() || creatingChat}
+            >
+              Check number
+            </Button>
+            <Button
+              variant="whatsapp"
+              loading={creatingChat}
+              disabled={!numberCheck?.numberExists || validating}
+              icon={<MessageSquare size={14} />}
+              onClick={() => void createNewChat()}
+            >
+              Start chat
             </Button>
           </div>
         </div>

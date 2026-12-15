@@ -3,8 +3,10 @@ import { db } from '../db';
 import { chatIsSupported, phoneFromChatId } from '../types';
 import { generateAiReply, resolveTenantNvidiaKey, type AiHistoryMessage, type AiReply, type CapturedLead } from './ai';
 import { extractWahaMessageId, sendOutbound, type OutboundContent } from './delivery';
+import { syncLeadLabel } from './labels';
 import { resolveMenuSelection, type MenuButton } from './menu';
 import { waha, type WahaSession } from './waha';
+import { mapImportedType, normalizeAck, previewForType } from './wa-extras';
 
 interface TenantContext {
   tenant: Tenant;
@@ -79,20 +81,24 @@ export function extractInboundBody(payload: any): string {
 async function upsertConversation(
   tenantId: string,
   chatId: string,
-  contactName: string | null
+  contactName: string | null,
+  isGroup = chatId.endsWith('@g.us')
 ): Promise<Conversation> {
-  const contactNumber = chatId.endsWith('@lid') ? null : phoneFromChatId(chatId);
+  const contactNumber = isGroup || chatId.endsWith('@lid') ? null : phoneFromChatId(chatId);
+  const safeName = isGroup ? null : contactName;
   return db.conversation.upsert({
     where: { tenantId_chatId: { tenantId, chatId } },
     create: {
       tenantId,
       chatId,
-      contactName,
+      contactName: safeName,
       contactNumber,
+      isGroup,
       lastMessageAt: new Date(),
     },
     update: {
-      ...(contactName ? { contactName } : {}),
+      ...(isGroup ? { isGroup: true } : {}),
+      ...(safeName ? { contactName: safeName } : {}),
       ...(contactNumber ? { contactNumber } : {}),
     },
   });
@@ -149,6 +155,7 @@ async function saveCapturedLead(
           status: 'new',
         },
       });
+      void syncLeadLabel(tenantId, conversationId, 'new');
     }
   } catch (err) {
     console.warn(`[bot] Could not save captured lead: ${(err as Error).message}`);
@@ -161,7 +168,10 @@ function mediaFromAsset(asset: MediaAsset): NonNullable<OutboundContent['media']
     url: asset.url,
     mimetype: asset.mimetype,
     filename: asset.filename,
-    kind: asset.kind === 'video' ? 'video' : 'image',
+    kind:
+      asset.kind === 'video' || asset.kind === 'audio' || asset.kind === 'document'
+        ? asset.kind
+        : 'image',
     caption: asset.caption || undefined,
   };
 }
@@ -172,7 +182,11 @@ function chooseMedia(aiMediaId: string | null, userText: string, media: MediaAss
     if (explicit) return explicit;
   }
   const lower = userText.toLowerCase();
-  if (!/(photo|picture|pic|image|video|clip|show me|view|see the|menu|catalog|catalogue|price list)/i.test(lower)) {
+  if (
+    !/(photo|picture|pic|image|video|clip|voice|audio|note|pdf|document|brochure|file|show me|view|see the|menu|catalog|catalogue|price list)/i.test(
+      lower
+    )
+  ) {
     return null;
   }
   return (
@@ -290,7 +304,8 @@ export async function handleInboundMessage(sessionName: string, payload: any): P
   const { tenant, settings } = ctx;
 
   const chatId = extractChatId(payload);
-  if (!chatId || !chatIsSupported(chatId)) return;
+  if (!chatId || !chatIsSupported(chatId, settings.groupsEnabled)) return;
+  const isGroup = chatId.endsWith('@g.us');
 
   const wahaMessageId = extractWahaMessageId(payload);
   if (wahaMessageId) {
@@ -302,10 +317,29 @@ export async function handleInboundMessage(sessionName: string, payload: any): P
 
   const body = extractInboundBody(payload);
   const rawType = String(payload.type || payload._data?.type || 'text').toLowerCase();
-  const mediaKind = rawType.includes('image') ? 'image' : rawType.includes('video') ? 'video' : null;
-  const inboundType = mediaKind || 'text';
+  const mappedType = mapImportedType(rawType, Boolean(payload.hasMedia));
+  const mediaKind = ['image', 'video', 'audio', 'document'].includes(mappedType) ? mappedType : null;
+  const inboundType =
+    mediaKind || ['location', 'contact', 'poll'].includes(mappedType) ? mediaKind || mappedType : 'text';
   const contactName = extractContactName(payload);
-  const conversation = await upsertConversation(tenant.id, chatId, contactName);
+  const conversation = await upsertConversation(tenant.id, chatId, contactName, isGroup);
+  const inboundMeta: Record<string, unknown> = { rawType: rawType.slice(0, 40) };
+  if (isGroup) {
+    const participant = payload.participant || payload.author || payload._data?.key?.participant || payload._data?.participant;
+    if (typeof participant === 'string' && participant) inboundMeta.senderId = participant;
+    if (contactName) inboundMeta.senderName = contactName;
+  }
+  if (inboundType === 'location') {
+    const loc = payload._data?.message?.locationMessage || payload.location || payload;
+    const lat = Number(loc.degreesLatitude ?? loc.latitude);
+    const lng = Number(loc.degreesLongitude ?? loc.longitude);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      inboundMeta.latitude = lat;
+      inboundMeta.longitude = lng;
+    }
+    if (typeof loc.name === 'string') inboundMeta.title = loc.name;
+    if (typeof loc.address === 'string') inboundMeta.address = loc.address;
+  }
   const history = conversation.aiPaused || conversation.handoff ? [] : await loadHistory(conversation.id);
 
   try {
@@ -315,9 +349,17 @@ export async function handleInboundMessage(sessionName: string, payload: any): P
         conversationId: conversation.id,
         direction: 'in',
         type: inboundType,
-        body: body || (mediaKind ? `[${mediaKind}]` : null),
+        body:
+          body ||
+          (mediaKind
+            ? `[${mediaKind}]`
+            : inboundType === 'location'
+              ? '[location]'
+              : inboundType === 'contact'
+                ? '[contact card]'
+                : null),
         wahaMessageId,
-        meta: JSON.stringify({ rawType: rawType.slice(0, 40) }),
+        meta: JSON.stringify(inboundMeta),
       },
     });
   } catch (err) {
@@ -326,7 +368,7 @@ export async function handleInboundMessage(sessionName: string, payload: any): P
     throw err;
   }
 
-  const preview = body.slice(0, 160) || (mediaKind ? `[${mediaKind}]` : 'Message');
+  const preview = previewForType(inboundType, body);
   const updated = await db.conversation.update({
     where: { id: conversation.id },
     data: {
@@ -343,8 +385,12 @@ export async function handleInboundMessage(sessionName: string, payload: any): P
     selected ||
     body ||
     (mediaKind
-      ? `The customer sent a ${mediaKind} with no text. Confirm you received it and ask how you can help.`
-      : 'The customer sent a message with no readable text. Politely ask them to type their question.');
+      ? `The customer sent a ${mediaKind === 'audio' ? 'voice note' : mediaKind === 'document' ? 'document' : mediaKind} with no text. Confirm you received it and ask how you can help.`
+      : inboundType === 'location'
+        ? 'The customer shared a location pin. Ask how you can help with that location.'
+        : inboundType === 'contact'
+          ? 'The customer shared a contact card. Ask how you can help.'
+          : 'The customer sent a message with no readable text. Politely ask them to type their question.');
 
   await runAiTurn({
     tenant,
@@ -366,7 +412,7 @@ export async function handlePollVote(sessionName: string, body: any): Promise<vo
   const vote = data.vote || body?.vote;
   if (!vote || vote.fromMe === true) return;
   const chatId: string | undefined = vote.from || data.from;
-  if (!chatId || !chatIsSupported(chatId)) return;
+  if (!chatId || !chatIsSupported(chatId, settings.groupsEnabled)) return;
   const selectedOptions: string[] = Array.isArray(vote.selectedOptions) ? vote.selectedOptions : [];
   const option = (selectedOptions[0] || '').trim();
   if (!option) return;
@@ -449,6 +495,62 @@ export async function handleSessionStatus(sessionName: string, body: any): Promi
   console.log(`[webhook] session ${sessionName} -> ${update.wahaStatus || 'unchanged'}`);
 }
 
+/** Handle WAHA `message.ack` webhook — stores read receipt state on outbound messages. */
+export async function handleMessageAck(sessionName: string, body: any): Promise<void> {
+  const ctx = await findTenantBySession(sessionName);
+  if (!ctx) return;
+  const data = body?.payload || body || {};
+  const id =
+    extractWahaMessageId(data) ||
+    (typeof data.id === 'string' ? data.id : typeof data._data?.id === 'string' ? data._data.id : null);
+  const ack = normalizeAck(data.ack, data.ackName);
+  if (!id || !ack) return;
+  await db.message
+    .updateMany({
+      where: { tenantId: ctx.tenant.id, wahaMessageId: id, direction: 'out' },
+      data: { ack, ackUpdatedAt: new Date() },
+    })
+    .catch(() => undefined);
+}
+
+interface StoredReaction {
+  emoji: string;
+  from: string;
+  fromMe?: boolean;
+}
+
+/** Handle WAHA `message.reaction` webhook — keeps reactions in sync on the target message. */
+export async function handleMessageReaction(sessionName: string, body: any): Promise<void> {
+  const ctx = await findTenantBySession(sessionName);
+  if (!ctx) return;
+  const payload = body?.payload || body || {};
+  const reaction = payload.reaction || {};
+  const targetId: string | undefined = reaction.messageId || payload.messageId || payload.replyTo;
+  if (!targetId) return;
+  const emoji = typeof reaction.text === 'string' ? reaction.text.trim().slice(0, 24) : '';
+  const from = String(payload.participant || payload.from || payload.chatId || 'unknown');
+  const fromMe = payload.fromMe === true;
+
+  const message = await db.message
+    .findUnique({ where: { tenantId_wahaMessageId: { tenantId: ctx.tenant.id, wahaMessageId: targetId } } })
+    .catch(() => null);
+  if (!message) return;
+
+  let reactions: StoredReaction[] = [];
+  try {
+    const parsed = JSON.parse(message.reactions || '[]');
+    if (Array.isArray(parsed)) reactions = parsed as StoredReaction[];
+  } catch {
+    reactions = [];
+  }
+  reactions = reactions.filter((r) => r.from !== from);
+  if (emoji) reactions.push({ emoji, from, ...(fromMe ? { fromMe: true } : {}) });
+
+  await db.message
+    .update({ where: { id: message.id }, data: { reactions: JSON.stringify(reactions) } })
+    .catch(() => undefined);
+}
+
 export async function handleWahaWebhook(body: any): Promise<void> {
   const event = body?.event;
   const sessionName = body?.session;
@@ -460,6 +562,10 @@ export async function handleWahaWebhook(body: any): Promise<void> {
     await handleSessionStatus(sessionName, body);
   } else if (event === 'poll.vote') {
     await handlePollVote(sessionName, body);
+  } else if (event === 'message.ack') {
+    await handleMessageAck(sessionName, body);
+  } else if (event === 'message.reaction') {
+    await handleMessageReaction(sessionName, body);
   }
 }
 

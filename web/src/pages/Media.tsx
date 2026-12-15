@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, FileVideo, ImagePlus, Images, Trash2, Upload } from 'lucide-react';
+import { Copy, FileAudio, FileText, FileVideo, ImagePlus, Images, Trash2, Upload } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import {
   Alert,
@@ -22,7 +22,7 @@ export function MediaPage() {
   const [assets, setAssets] = useState<MediaAsset[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video'>('all');
+  const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'document'>('all');
 
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -65,6 +65,8 @@ export function MediaPage() {
       all: assets.length,
       image: assets.filter((asset) => asset.kind === 'image').length,
       video: assets.filter((asset) => asset.kind === 'video').length,
+      audio: assets.filter((asset) => asset.kind === 'audio').length,
+      document: assets.filter((asset) => asset.kind === 'document').length,
     }),
     [assets]
   );
@@ -79,7 +81,7 @@ export function MediaPage() {
 
   const upload = async () => {
     if (!file) {
-      setUploadError('Choose a JPEG, PNG, WebP image or MP4 video first.');
+      setUploadError('Choose an image, video, voice note or document first.');
       return;
     }
     setUploading(true);
@@ -128,7 +130,7 @@ export function MediaPage() {
     <div>
       <PageHeader
         title="Media library"
-        subtitle="Upload photos and videos your AI or your team can send in WhatsApp. Tag them (e.g. price list, menu, specials) so the AI picks the right one."
+        subtitle="Upload photos, videos, voice notes and documents (PDF, Office, CSV, TXT, ZIP) your AI or team can send in WhatsApp. Tag them so the AI picks the right one."
       />
 
       {error && (
@@ -144,7 +146,7 @@ export function MediaPage() {
           </span>
           <div>
             <h2 className="font-display text-lg font-medium text-ink">Upload new media</h2>
-            <p className="text-xs text-muted">JPEG, PNG, WebP or MP4 · up to 25 MB per file</p>
+            <p className="text-xs text-muted">Images, video, audio or documents · up to 25 MB per file</p>
           </div>
         </div>
 
@@ -158,8 +160,20 @@ export function MediaPage() {
             {file && previewUrl ? (
               file.type.startsWith('video/') ? (
                 <video src={previewUrl} className="h-full max-h-[200px] w-full object-cover" muted controls />
-              ) : (
+              ) : file.type.startsWith('audio/') ? (
+                <span className="flex w-full flex-col items-center gap-3 bg-paper px-4 py-6">
+                  <FileAudio size={28} className="text-ink-soft" />
+                  <span className="max-w-full truncate text-xs font-medium text-ink">{file.name}</span>
+                  <audio src={previewUrl} controls className="w-full" />
+                </span>
+              ) : file.type.startsWith('image/') ? (
                 <img src={previewUrl} alt="Selected upload preview" className="h-full max-h-[200px] w-full object-cover" />
+              ) : (
+                <span className="flex w-full flex-col items-center gap-2 bg-paper px-4 py-6">
+                  <FileText size={28} className="text-ink-soft" />
+                  <span className="max-w-full truncate text-xs font-medium text-ink">{file.name}</span>
+                  <span className="text-[11px] text-muted">Document ready to upload</span>
+                </span>
               )
             ) : (
               <span className="flex flex-col items-center gap-2 px-4 py-6">
@@ -173,7 +187,7 @@ export function MediaPage() {
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp,video/mp4"
+              accept="image/jpeg,image/png,image/webp,video/mp4,audio/ogg,audio/opus,audio/mpeg,audio/mp4,audio/aac,audio/wav,audio/webm,application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip"
               className="sr-only"
               onChange={(event) => {
                 setFile(event.target.files?.[0] || null);
@@ -214,7 +228,7 @@ export function MediaPage() {
             {uploadError && <Alert tone="error">{uploadError}</Alert>}
             <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-muted">
-                {caption.trim() || 'Images and videos can be sent by AI when customers ask.'}
+                {caption.trim() || 'Media can be sent by AI when customers ask, or manually from the inbox.'}
               </p>
               <Button variant="primary" loading={uploading} icon={<Upload size={15} />} onClick={() => void upload()}>
                 Upload media
@@ -230,6 +244,8 @@ export function MediaPage() {
             { key: 'all', label: `All (${counts.all})` },
             { key: 'image', label: `Photos (${counts.image})` },
             { key: 'video', label: `Videos (${counts.video})` },
+            { key: 'audio', label: `Voice notes (${counts.audio})` },
+            { key: 'document', label: `Documents (${counts.document})` },
           ] as const
         ).map((tab) => (
           <button
@@ -256,19 +272,19 @@ export function MediaPage() {
         <EmptyState
           icon={<Images size={20} />}
           title="No media in your library yet"
-          description="Upload your price list, menu, portfolio photos or a short promo video. Tagging them helps the AI attach the right picture to the right question."
+          description="Upload your price list, menu, portfolio photos, a short promo video, voice notes or PDF brochures. Tagging them helps the AI attach the right file to the right question."
         />
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={<Images size={20} />}
-          title={`No ${kindFilter === 'image' ? 'photos' : 'videos'} yet`}
+          title={`No ${kindFilter === 'image' ? 'photos' : kindFilter === 'video' ? 'videos' : kindFilter === 'audio' ? 'voice notes' : 'documents'} yet`}
           description="Switch the filter to All, or upload a new file above."
         />
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {filtered.map((asset) => (
             <Card key={asset.id} padding="none" className="overflow-hidden">
-              <div className="group relative aspect-[4/3] bg-wa">
+              <div className={cx('group relative aspect-[4/3]', asset.kind === 'image' || asset.kind === 'video' ? 'bg-wa' : 'bg-paper')}>
                 {asset.kind === 'image' ? (
                   <img
                     src={asset.url}
@@ -276,12 +292,35 @@ export function MediaPage() {
                     loading="lazy"
                     className="h-full w-full object-cover"
                   />
-                ) : (
+                ) : asset.kind === 'video' ? (
                   <video src={asset.url} controls preload="metadata" className="h-full w-full object-cover" />
+                ) : asset.kind === 'audio' ? (
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-5 text-center">
+                    <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-brand-dark shadow-soft">
+                      <FileAudio size={22} />
+                    </span>
+                    <audio src={asset.url} controls className="w-full" />
+                  </div>
+                ) : (
+                  <a
+                    href={asset.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex h-full w-full flex-col items-center justify-center gap-2 px-5 text-center transition hover:bg-card"
+                  >
+                    <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-[#b25a3d] shadow-soft">
+                      <FileText size={22} />
+                    </span>
+                    <span className="max-w-full truncate text-xs font-medium text-ink">{asset.originalName}</span>
+                    <span className="text-[11px] text-muted">Open document</span>
+                  </a>
                 )}
                 <span className="absolute left-2.5 top-2.5">
-                  <Badge tone={asset.kind === 'image' ? 'green' : 'ink'} className="shadow-soft">
-                    {asset.kind === 'image' ? 'Photo' : 'Video'}
+                  <Badge
+                    tone={asset.kind === 'image' ? 'green' : asset.kind === 'video' ? 'ink' : asset.kind === 'audio' ? 'blue' : 'amber'}
+                    className="shadow-soft"
+                  >
+                    {asset.kind === 'image' ? 'Photo' : asset.kind === 'video' ? 'Video' : asset.kind === 'audio' ? 'Voice note' : 'Document'}
                   </Badge>
                 </span>
               </div>
@@ -297,7 +336,7 @@ export function MediaPage() {
                     </p>
                   </div>
                   <span className="shrink-0 text-muted">
-                    {asset.kind === 'image' ? <ImagePlus size={16} /> : <FileVideo size={16} />}
+                    {asset.kind === 'image' ? <ImagePlus size={16} /> : asset.kind === 'video' ? <FileVideo size={16} /> : asset.kind === 'audio' ? <FileAudio size={16} /> : <FileText size={16} />}
                   </span>
                 </div>
 

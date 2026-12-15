@@ -6,6 +6,7 @@ import { config } from '../config';
 import { db } from '../db';
 import { requireTenant } from '../lib/context';
 import { HttpError } from '../lib/http';
+import { kindFromMime } from '../services/wa-extras';
 
 const MIME_EXTENSIONS: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -13,6 +14,21 @@ const MIME_EXTENSIONS: Record<string, string> = {
   'image/png': '.png',
   'image/webp': '.webp',
   'video/mp4': '.mp4',
+  'audio/ogg': '.ogg',
+  'audio/opus': '.opus',
+  'audio/mpeg': '.mp3',
+  'audio/mp4': '.m4a',
+  'audio/aac': '.aac',
+  'audio/wav': '.wav',
+  'audio/webm': '.webm',
+  'application/pdf': '.pdf',
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.ms-excel': '.xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'text/csv': '.csv',
+  'text/plain': '.txt',
+  'application/zip': '.zip',
 };
 
 function fieldValue(fields: Record<string, any> | undefined, name: string): string {
@@ -42,7 +58,10 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
     const mimetype = (file.mimetype || '').toLowerCase();
     const ext = MIME_EXTENSIONS[mimetype];
     if (!ext) {
-      throw new HttpError(400, 'Unsupported file type. Upload JPEG, PNG, WebP images or MP4 video.');
+      throw new HttpError(
+        400,
+        'Unsupported file type. Upload images (JPEG, PNG, WebP), video (MP4), audio (OGG, MP3, M4A, WAV), PDF/Office documents, CSV, TXT or ZIP.'
+      );
     }
 
     const buffer = await file.toBuffer();
@@ -52,7 +71,8 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
       throw new HttpError(413, `File is larger than the ${config.maxUploadMb} MB limit`);
     }
 
-    const kind = mimetype.startsWith('image/') ? 'image' : 'video';
+    const kind = kindFromMime(mimetype);
+    if (!kind) throw new HttpError(400, 'Unsupported file type');
     const originalName = path.basename(file.filename || `upload${ext}`).slice(0, 200);
     const filename = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
     const tenantDir = path.join(config.uploadDir, tenant.id);
